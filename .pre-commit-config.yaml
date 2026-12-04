@@ -26,7 +26,6 @@ repos:
             "--allow-missing-credentials"
         ]
       - id: detect-private-key
-        exclude: node_modules/*
 #      - id: no-commit-to-branch
 #        args: [
 #            "--branch",
