@@ -1,0 +1,12 @@
+[global]
+# prose and tables are not wrapped (MD013), relative links are not checked (MD057)
+disable = ["MD013", "MD057"]
+exclude = ["CHANGELOG.md", "LICENSE.md"]
+
+[MD024]
+# rule files repeat the labels Rule, Why, Good, Bad, Source and Check
+siblings-only = true
+
+[MD033]
+# README badges and sponsor button
+allowed-elements = ["a", "br", "details", "img", "summary"]
