@@ -1,5 +1,13 @@
 # Changelog
 
+## [11.2.3](https://github.com/muhlba91/external-dns-provider-adguard/compare/v11.2.2...v11.2.3) (2026-12-12)
+
+
+### Miscellaneous Chores
+
+* **deps:** update dependency rumdl to v0.4.2 ([ed8dba2](https://github.com/muhlba91/external-dns-provider-adguard/commit/ed8dba2327215b9b1d51209f44918bf83e2f5f47))
+* **deps:** update golang.org/x/exp digest to 2c960c7 ([d31bd3c](https://github.com/muhlba91/external-dns-provider-adguard/commit/d31bd3caad14d162c87033dc4ad713fd18330df1))
+
 ## [11.2.2](https://github.com/muhlba91/external-dns-provider-adguard/compare/v11.2.1...v11.2.2) (2026-12-11)
 
 
