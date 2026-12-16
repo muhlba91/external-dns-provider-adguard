@@ -8,7 +8,7 @@ require (
 	github.com/prometheus/client_golang v1.25.0
 	github.com/sirupsen/logrus v1.10.2
 	github.com/stretchr/testify v1.12.1
-	golang.org/x/exp v0.0.0-20261214193729-c46b427933ef
+	golang.org/x/exp v0.0.0-20261216152054-b7a3c825e62f
 	sigs.k8s.io/external-dns v0.24.0
 )
 
