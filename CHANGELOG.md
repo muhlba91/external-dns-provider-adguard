@@ -1,5 +1,24 @@
 # Changelog
 
+## [11.2.3](https://github.com/muhlba91/external-dns-provider-adguard/compare/v11.2.2...v11.2.3) (2026-12-19)
+
+
+### Miscellaneous Chores
+
+* **deps:** update dependency rumdl to v0.4.2 ([ed8dba2](https://github.com/muhlba91/external-dns-provider-adguard/commit/ed8dba2327215b9b1d51209f44918bf83e2f5f47))
+* **deps:** update github/codeql-action action to v4.39.7 ([d31b68e](https://github.com/muhlba91/external-dns-provider-adguard/commit/d31b68ed25d92de57c117a067f0ddf4511a6b26e))
+* **deps:** update golang.org/x/exp digest to 2c960c7 ([d31bd3c](https://github.com/muhlba91/external-dns-provider-adguard/commit/d31bd3caad14d162c87033dc4ad713fd18330df1))
+* **deps:** update golang.org/x/exp digest to b7a3c82 ([f8a63d8](https://github.com/muhlba91/external-dns-provider-adguard/commit/f8a63d8d52d4718aad968065392bfbe435577837))
+* **deps:** update golang.org/x/exp digest to c46b427 ([cc3f107](https://github.com/muhlba91/external-dns-provider-adguard/commit/cc3f1074646b556e8cd48383d5dafb5b698f916d))
+* **deps:** update golang.org/x/exp digest to d2ce13e ([2794ce7](https://github.com/muhlba91/external-dns-provider-adguard/commit/2794ce7ba6eaff3831b9888209ee8e155493e5e7))
+* **deps:** update golang.org/x/exp digest to e646087 ([17ef0c2](https://github.com/muhlba91/external-dns-provider-adguard/commit/17ef0c2f0be0a69a6a2a2f78a4ba78143a50a41a))
+* **deps:** update golangci/golangci-lint-action action to v10 ([dc37cb8](https://github.com/muhlba91/external-dns-provider-adguard/commit/dc37cb886b930cbf94a86913184bb102026c78f9))
+* **deps:** update googleapis/release-please-action digest to 27f1e90 ([dc2de63](https://github.com/muhlba91/external-dns-provider-adguard/commit/dc2de63d17ea93ae12d02d889695886325b12a5d))
+* **deps:** update googleapis/release-please-action digest to 551209b ([3d1cbd0](https://github.com/muhlba91/external-dns-provider-adguard/commit/3d1cbd072c4056c50383cd8ecfe8e60fb82b1224))
+* **deps:** update jdx/mise-action action to v5.6.1 ([65f8e11](https://github.com/muhlba91/external-dns-provider-adguard/commit/65f8e118d212cd8b999b18d075e5876ff10afb72))
+* **deps:** update jdx/mise-action action to v5.6.2 ([c4b49e8](https://github.com/muhlba91/external-dns-provider-adguard/commit/c4b49e8e042dbe1b3054d2949db7e843d2f57354))
+* **deps:** update step-security/harden-runner action to v2.24.1 ([f4b2984](https://github.com/muhlba91/external-dns-provider-adguard/commit/f4b29848811c79b34af1ee5d4a500ead891541f1))
+
 ## [11.2.2](https://github.com/muhlba91/external-dns-provider-adguard/compare/v11.2.1...v11.2.2) (2026-12-11)
 
 
