@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/exp/maps"
@@ -20,12 +23,21 @@ type Provider interface {
 	Health(ctx context.Context) bool
 }
 
+const (
+	dnsRewritePrefix = "^$dnsrewrite=NOERROR;"
+	maxDNSNameLength = 253
+	maxDNSLabelLen   = 63
+	mxFieldCount     = 2
+	srvFieldCount    = 4
+)
+
 // Provider type for interfacing with Adguard
 type AGProvider struct {
 	provider.BaseProvider
 
 	Configuration *Configuration
 
+	mu           sync.RWMutex
 	client       Client
 	domainFilter *endpoint.DomainFilter
 }
@@ -87,6 +99,9 @@ func (p *AGProvider) ApplyChanges(ctx context.Context, changes *plan.Changes) er
 		return nil
 	}
 
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
 	or, err := p.client.GetFilteringRules(ctx)
 	if err != nil {
 		return err
@@ -117,66 +132,87 @@ func (p *AGProvider) ApplyChanges(ctx context.Context, changes *plan.Changes) er
 
 		epk := endpointKey(ep)
 		if eps[epk] != nil {
-			eps[epk].Targets = append(eps[epk].Targets, ep.Targets...)
+			for _, t := range ep.Targets {
+				if !slices.Contains(eps[epk].Targets, t) {
+					eps[epk].Targets = append(eps[epk].Targets, t)
+				}
+			}
 		} else {
 			eps[epk] = ep
 		}
 	}
 
 	// delete all records to be updated or deleted
-	for _, dep := range append(changes.UpdateOld, changes.Delete...) {
-		if dep == nil {
-			continue
-		}
-		if !p.domainFilter.Match(dep.DNSName) {
-			log.Debugf("skipping out-of-filter endpoint: %s", dep)
-			continue
-		}
-		epk := endpointKey(dep)
-		if ep, ok := eps[epk]; ok {
-			for _, t := range dep.Targets {
-				for i, target := range ep.Targets {
-					if target == t {
-						ep.Targets = append(ep.Targets[:i], ep.Targets[i+1:]...)
-						log.Debugf("deleting target %s for %s %s", t, dep.DNSName, dep.RecordType)
+	for _, list := range [][]*endpoint.Endpoint{changes.UpdateOld, changes.Delete} {
+		for _, dep := range list {
+			if dep == nil {
+				continue
+			}
+			if !p.domainFilter.Match(dep.DNSName) {
+				log.Debugf("skipping out-of-filter endpoint: %s", dep)
+				continue
+			}
+			epk := endpointKey(dep)
+			if ep, ok := eps[epk]; ok {
+				for _, t := range dep.Targets {
+					for i, target := range ep.Targets {
+						if target == t {
+							ep.Targets = append(ep.Targets[:i], ep.Targets[i+1:]...)
+							log.Debugf("deleting target %s for %s %s", t, dep.DNSName, dep.RecordType)
+							break
+						}
+					}
+					if len(ep.Targets) == 0 {
+						delete(eps, epk)
+						log.Debugf("deleting rule %s %s", dep.DNSName, dep.RecordType)
 						break
 					}
-				}
-				if len(ep.Targets) == 0 {
-					delete(eps, epk)
-					log.Debugf("deleting rule %s %s", dep.DNSName, dep.RecordType)
-					break
 				}
 			}
 		}
 	}
 
 	// add all endpoints and targets to be created
-	for _, cep := range append(changes.Create, changes.UpdateNew...) {
-		if cep == nil {
-			continue
-		}
-		if !p.domainFilter.Match(cep.DNSName) {
-			log.Debugf("skipping out-of-filter endpoint: %s", cep)
-			continue
-		}
-		if !endpointSupported(cep) {
-			log.Warnf("requested unsupported endpoint creation: %s", cep)
-			continue
-		}
-
-		epk := endpointKey(cep)
-		if ep, ok := eps[epk]; ok {
-			ep.Targets = append(ep.Targets, cep.Targets...)
-			log.Debugf("adding target %s to existing rule for %s %s", ep.Targets, ep.DNSName, ep.RecordType)
-		} else {
-			ep = &endpoint.Endpoint{
-				DNSName:    cep.DNSName,
-				RecordType: cep.RecordType,
-				Targets:    cep.Targets,
+	for _, list := range [][]*endpoint.Endpoint{changes.Create, changes.UpdateNew} {
+		for _, cep := range list {
+			if cep == nil {
+				continue
 			}
-			eps[epk] = ep
-			log.Debugf("adding rule %s", cep)
+			if !p.domainFilter.Match(cep.DNSName) {
+				log.Debugf("skipping out-of-filter endpoint: %s", cep)
+				continue
+			}
+			if !endpointSupported(cep) {
+				log.Warnf("requested unsupported endpoint creation: %s", cep)
+				continue
+			}
+			if err := validateEndpoint(cep); err != nil {
+				return fmt.Errorf("invalid endpoint %q (%s): %w", cep.DNSName, cep.RecordType, err)
+			}
+
+			epk := endpointKey(cep)
+			if ep, ok := eps[epk]; ok {
+				for _, t := range cep.Targets {
+					if !slices.Contains(ep.Targets, t) {
+						ep.Targets = append(ep.Targets, t)
+					}
+				}
+				log.Debugf("adding target %s to existing rule for %s %s", cep.Targets, ep.DNSName, ep.RecordType)
+			} else {
+				targets := make(endpoint.Targets, 0, len(cep.Targets))
+				for _, t := range cep.Targets {
+					if !slices.Contains(targets, t) {
+						targets = append(targets, t)
+					}
+				}
+				ep = &endpoint.Endpoint{
+					DNSName:    cep.DNSName,
+					RecordType: cep.RecordType,
+					Targets:    targets,
+				}
+				eps[epk] = ep
+				log.Debugf("adding rule %s", cep)
+			}
 		}
 	}
 
@@ -193,6 +229,9 @@ func (p *AGProvider) ApplyChanges(ctx context.Context, changes *plan.Changes) er
 
 // Records reads all endpoints from Adguard
 func (p *AGProvider) Records(ctx context.Context) ([]*endpoint.Endpoint, error) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
 	resp, err := p.client.GetFilteringRules(ctx)
 	if err != nil {
 		return nil, err
@@ -205,7 +244,7 @@ func (p *AGProvider) Records(ctx context.Context) ([]*endpoint.Endpoint, error) 
 		ep, err := deserializeToEndpoint(rule)
 		if err != nil {
 			// unmanaged rules are ignored
-			if err == errNotManaged {
+			if errors.Is(err, errNotManaged) {
 				continue
 			}
 			return nil, err
@@ -217,7 +256,11 @@ func (p *AGProvider) Records(ctx context.Context) ([]*endpoint.Endpoint, error) 
 
 		epk := endpointKey(ep)
 		if eep, ok := eps[epk]; ok {
-			eep.Targets = append(eep.Targets, ep.Targets...)
+			for _, t := range ep.Targets {
+				if !slices.Contains(eep.Targets, t) {
+					eep.Targets = append(eep.Targets, t)
+				}
+			}
 			log.Debugf("found target %s for existing rule for %s %s", ep.Targets, ep.DNSName, ep.RecordType)
 		} else {
 			eps[epk] = ep
@@ -258,40 +301,179 @@ func endpointSupported(e *endpoint.Endpoint) bool {
 		e.RecordType == endpoint.RecordTypeMX
 }
 
+func validateEndpoint(e *endpoint.Endpoint) error {
+	if err := validateDNSName(e.DNSName, true); err != nil {
+		return err
+	}
+	for _, t := range e.Targets {
+		if err := validateTarget(e.RecordType, t, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateDNSName(name string, allowWildcard bool) error {
+	if name == "" || containsControlChar(name) {
+		return fmt.Errorf("invalid dns name %q", name)
+	}
+	trimmed := strings.TrimSuffix(name, ".")
+	if trimmed == "" || len(trimmed) > maxDNSNameLength {
+		return fmt.Errorf("invalid dns name %q", name)
+	}
+	if strings.HasPrefix(trimmed, "*.") {
+		if !allowWildcard {
+			return fmt.Errorf("wildcard not allowed in %q", name)
+		}
+		trimmed = strings.TrimPrefix(trimmed, "*.")
+		if trimmed == "" {
+			return fmt.Errorf("invalid dns name %q", name)
+		}
+	}
+	for _, label := range strings.Split(trimmed, ".") {
+		if len(label) == 0 || len(label) > maxDNSLabelLen {
+			return fmt.Errorf("invalid dns label %q in %q", label, name)
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return fmt.Errorf("invalid dns label %q in %q", label, name)
+		}
+		for i := range len(label) {
+			c := label[i]
+			isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+			if !isAlphaNum && c != '-' && c != '_' {
+				return fmt.Errorf("invalid character %q in dns name %q", c, name)
+			}
+		}
+	}
+	return nil
+}
+
+func validateTarget(recordType, target string, strictTXT bool) error {
+	if target == "" || containsControlChar(target) {
+		return fmt.Errorf("invalid target %q", target)
+	}
+	switch recordType {
+	case endpoint.RecordTypeA:
+		addr, err := netip.ParseAddr(target)
+		if err != nil || !addr.Is4() || addr.Zone() != "" {
+			return fmt.Errorf("invalid ipv4 address %q", target)
+		}
+		return nil
+	case endpoint.RecordTypeAAAA:
+		addr, err := netip.ParseAddr(target)
+		if err != nil || !addr.Is6() || addr.Is4In6() || addr.Zone() != "" {
+			return fmt.Errorf("invalid ipv6 address %q", target)
+		}
+		return nil
+	case endpoint.RecordTypeCNAME, endpoint.RecordTypeNS, endpoint.RecordTypePTR:
+		return validateDNSName(target, false)
+	case endpoint.RecordTypeMX:
+		fields := strings.Fields(target)
+		if len(fields) != mxFieldCount {
+			return fmt.Errorf("invalid mx target %q", target)
+		}
+		if _, err := strconv.ParseUint(fields[0], 10, 16); err != nil {
+			return fmt.Errorf("invalid mx preference in %q: %w", target, err)
+		}
+		return validateDNSName(fields[1], false)
+	case endpoint.RecordTypeSRV:
+		fields := strings.Fields(target)
+		if len(fields) != srvFieldCount {
+			return fmt.Errorf("invalid srv target %q", target)
+		}
+		for _, num := range fields[:3] {
+			if _, err := strconv.ParseUint(num, 10, 16); err != nil {
+				return fmt.Errorf("invalid srv numeric field in %q: %w", target, err)
+			}
+		}
+		if fields[3] == "." {
+			return nil
+		}
+		return validateDNSName(fields[3], false)
+	case endpoint.RecordTypeTXT:
+		if strictTXT || strings.HasPrefix(target, "\"") {
+			return validateTXTTarget(target)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported record type %q", recordType)
+	}
+}
+
+func validateTXTTarget(target string) error {
+	if strings.HasPrefix(target, "\"") {
+		if len(target) < 2 || !strings.HasSuffix(target, "\"") {
+			return fmt.Errorf("unterminated quoted txt target %q", target)
+		}
+		inner := target[1 : len(target)-1]
+		for i := 0; i < len(inner); i++ {
+			if inner[i] == '\\' && i+1 < len(inner) {
+				i++
+				continue
+			}
+			if inner[i] == '"' {
+				return fmt.Errorf("unescaped quote in txt target %q", target)
+			}
+		}
+		return nil
+	}
+	if strings.Contains(target, ",") {
+		return fmt.Errorf("unquoted comma in txt target %q", target)
+	}
+	return nil
+}
+
+func containsControlChar(s string) bool {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 func deserializeToEndpoint(rule string) (*endpoint.Endpoint, error) {
-	// format: "|DNS.NAME^dnsrewrite=NOERROR;RECORD_TYPE;TARGET,important"
-	p := strings.SplitN(rule, ";", 3)
-	if len(p) != 3 {
+	// format: "|DNS.NAME^$dnsrewrite=NOERROR;RECORD_TYPE;TARGET(,important)"
+	if !strings.HasPrefix(rule, "|") || strings.HasPrefix(rule, "||") {
 		return nil, errNotManaged
-	}
-	dp := strings.SplitN(p[0], "^", 2)
-	if strings.HasPrefix(dp[0], "||") {
-		return nil, errNotManaged
-	}
-	if len(dp) != 2 {
-		return nil, fmt.Errorf("invalid rule: %s", rule)
 	}
 
-	d := strings.TrimPrefix(dp[0], "|")
+	domain, rest, ok := strings.Cut(rule[1:], dnsRewritePrefix)
+	if !ok {
+		return nil, errNotManaged
+	}
+	if err := validateDNSName(domain, true); err != nil {
+		return nil, errNotManaged
+	}
+
+	recordType, rawTarget, ok := strings.Cut(rest, ";")
+	if !ok {
+		return nil, errNotManaged
+	}
 
 	// strip only the provider's modifier so commas inside TXT values stay intact
-	t := strings.TrimSuffix(p[2], importantFlag)
+	t := strings.TrimSuffix(rawTarget, importantFlag)
 
-	// see serializeToString for the format
 	r := &endpoint.Endpoint{
-		RecordType: p[1],
-		DNSName:    d,
+		RecordType: recordType,
+		DNSName:    domain,
 		Targets:    endpoint.Targets{t},
+	}
+	if !endpointSupported(r) {
+		return nil, errNotManaged
+	}
+	if err := validateTarget(recordType, t, false); err != nil {
+		return nil, errNotManaged
 	}
 
 	return r, nil
 }
 
 func serializeToString(e *endpoint.Endpoint, f string) []string {
-	r := []string{}
+	r := make([]string, 0, len(e.Targets))
 	for _, t := range e.Targets {
-		// format: "|DNS.NAME^dnsrewrite=NOERROR;RECORD_TYPE;TARGET(,additional_flags)"
-		r = append(r, fmt.Sprintf("|%s^$dnsrewrite=NOERROR;%s;%s%s", e.DNSName, e.RecordType, t, f))
+		// format: "|DNS.NAME^$dnsrewrite=NOERROR;RECORD_TYPE;TARGET(,additional_flags)"
+		r = append(r, fmt.Sprintf("|%s%s%s;%s%s", e.DNSName, dnsRewritePrefix, e.RecordType, t, f))
 	}
 	return r
 }

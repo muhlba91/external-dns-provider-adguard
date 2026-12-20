@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"sync"
 	"testing"
 
 	log "github.com/sirupsen/logrus"
@@ -298,13 +299,73 @@ func TestDeserializeToEndpoint(t *testing.T) {
 			text:        "||domain.com^$dnsrewrite=NOERROR;A;1.1.1.1",
 			expectedErr: true,
 		},
+		{
+			name:        "comment with semicolons",
+			text:        "! note; a; b",
+			expectedErr: true,
+		},
+		{
+			name:        "exception rule with single pipe",
+			text:        "@@|domain.com^$dnsrewrite=NOERROR;A;1.1.1.1",
+			expectedErr: true,
+		},
+		{
+			name:        "exception rule with double pipe",
+			text:        "@@||domain.com^$dnsrewrite=NOERROR;A;1.1.1.1",
+			expectedErr: true,
+		},
+		{
+			name:        "bare domain without leading pipe",
+			text:        "domain.com^$dnsrewrite=NOERROR;A;1.1.1.1",
+			expectedErr: true,
+		},
+		{
+			name:        "non-NOERROR dnsrewrite",
+			text:        "|domain.com^$dnsrewrite=REFUSED;A;1.1.1.1",
+			expectedErr: true,
+		},
+		{
+			name:        "extra client modifier before dnsrewrite",
+			text:        "|domain.com^$client=10.0.0.1,dnsrewrite=NOERROR;A;1.1.1.1",
+			expectedErr: true,
+		},
+		{
+			name:        "extra client modifier after A target",
+			text:        "|domain.com^$dnsrewrite=NOERROR;A;1.1.1.1,client=10.0.0.1",
+			expectedErr: true,
+		},
+		{
+			name:        "extra client modifier after quoted TXT target",
+			text:        "|domain.com^$dnsrewrite=NOERROR;TXT;\"hello\",client=10.0.0.1",
+			expectedErr: true,
+		},
+		{
+			name:        "unsupported record type",
+			text:        "|domain.com^$dnsrewrite=NOERROR;SOA;ns1.domain.com",
+			expectedErr: true,
+		},
+		{
+			name:     "wildcard A record",
+			text:     "|*.domain.com^$dnsrewrite=NOERROR;A;1.1.1.1",
+			endpoint: &endpoint.Endpoint{DNSName: "*.domain.com", RecordType: endpoint.RecordTypeA, Targets: []string{"1.1.1.1"}},
+		},
+		{
+			name:     "SRV record",
+			text:     "|_sip._tcp.domain.com^$dnsrewrite=NOERROR;SRV;10 20 5060 sip.domain.com",
+			endpoint: &endpoint.Endpoint{DNSName: "_sip._tcp.domain.com", RecordType: endpoint.RecordTypeSRV, Targets: []string{"10 20 5060 sip.domain.com"}},
+		},
+		{
+			name:     "MX record",
+			text:     "|domain.com^$dnsrewrite=NOERROR;MX;10 mail.domain.com.",
+			endpoint: &endpoint.Endpoint{DNSName: "domain.com", RecordType: endpoint.RecordTypeMX, Targets: []string{"10 mail.domain.com."}},
+		},
 	}
 
 	for i, tc := range testCases {
 		t.Run(fmt.Sprintf("%d. %s", i+1, tc.name), func(t *testing.T) {
 			ep, err := deserializeToEndpoint(tc.text)
 			if tc.expectedErr {
-				require.Error(t, err)
+				require.ErrorIs(t, err, errNotManaged)
 			} else {
 				require.NoError(t, err)
 				require.Equal(t, tc.endpoint, ep)
@@ -499,15 +560,20 @@ func TestRecords(t *testing.T) {
 			},
 		},
 		{
-			name:         "invalid filters",
-			hasError:     true,
+			name:         "unmanaged and malformed rules are ignored",
+			hasError:     false,
 			domainFilter: endpoint.DomainFilter{},
 			filteringRules: getFilteringRules{
 				UserRules: []string{
+					"! comment; with; semicolons",
 					"|domain.com$dnsrewrite=NOERROR;A;1.1.1.1 whatever",
 					"||domain1.com^$dnsrewrite=NOERROR;A;1.1.1.1",
+					"@@||domain2.com^$dnsrewrite=NOERROR;A;1.1.1.1",
+					"|domain3.com^$dnsrewrite=REFUSED;A;1.1.1.1",
+					"|domain4.com^$dnsrewrite=NOERROR;A;1.1.1.1,client=10.0.0.1",
 				},
 			},
+			endpoints: []*endpoint.Endpoint{},
 		},
 		{
 			name:         "request error",
@@ -914,13 +980,26 @@ func TestApplyChanges(t *testing.T) {
 			},
 		},
 		{
-			name:         "invalid existing rule",
-			hasError:     true,
+			name:         "unmanaged rules and comments preserved verbatim",
+			hasError:     false,
 			domainFilter: endpoint.DomainFilter{},
 			filteringRules: getFilteringRules{
 				UserRules: []string{
+					"! comment; with; semicolons",
 					"|domain.com$dnsrewrite=NOERROR;A;2.2.2.2 whatever",
+					"@@||domain.com^$dnsrewrite=NOERROR;A;2.2.2.2",
+					"|domain.com^$dnsrewrite=NOERROR;A;2.2.2.2,client=10.0.0.1",
+					"|domain.com^$dnsrewrite=REFUSED;A;2.2.2.2",
 				},
+			},
+			exactOrder: true,
+			rules: []string{
+				"! comment; with; semicolons",
+				"|domain.com$dnsrewrite=NOERROR;A;2.2.2.2 whatever",
+				"@@||domain.com^$dnsrewrite=NOERROR;A;2.2.2.2",
+				"|domain.com^$dnsrewrite=NOERROR;A;2.2.2.2,client=10.0.0.1",
+				"|domain.com^$dnsrewrite=REFUSED;A;2.2.2.2",
+				"|domain.com^$dnsrewrite=NOERROR;AAAA;1111:1111::1",
 			},
 			changes: &plan.Changes{
 				Create: []*endpoint.Endpoint{
@@ -930,6 +1009,212 @@ func TestApplyChanges(t *testing.T) {
 						Targets: []string{
 							"1111:1111::1",
 						},
+					},
+				},
+			},
+		},
+		{
+			name:         "deduplicates targets on create and existing endpoints",
+			hasError:     false,
+			domainFilter: endpoint.DomainFilter{},
+			filteringRules: getFilteringRules{
+				UserRules: []string{
+					"|domain.com^$dnsrewrite=NOERROR;A;1.1.1.1",
+				},
+			},
+			exactOrder: true,
+			rules: []string{
+				"|domain.com^$dnsrewrite=NOERROR;A;1.1.1.1",
+				"|domain.com^$dnsrewrite=NOERROR;A;2.2.2.2",
+				"|new.domain.com^$dnsrewrite=NOERROR;A;3.3.3.3",
+			},
+			changes: &plan.Changes{
+				Create: []*endpoint.Endpoint{
+					{
+						DNSName:    "domain.com",
+						RecordType: endpoint.RecordTypeA,
+						Targets:    []string{"1.1.1.1", "2.2.2.2", "2.2.2.2"},
+					},
+					{
+						DNSName:    "new.domain.com",
+						RecordType: endpoint.RecordTypeA,
+						Targets:    []string{"3.3.3.3", "3.3.3.3"},
+					},
+				},
+			},
+		},
+		{
+			name:         "rejects newline injection in DNSName",
+			hasError:     true,
+			domainFilter: *endpoint.NewDomainFilter([]string{"domain.com"}),
+			changes: &plan.Changes{
+				Create: []*endpoint.Endpoint{
+					{
+						DNSName:    "evil.org^$dnsrewrite=NOERROR;A;6.6.6.6\napp.domain.com",
+						RecordType: endpoint.RecordTypeA,
+						Targets:    []string{"1.1.1.1"},
+					},
+				},
+			},
+		},
+		{
+			name:         "rejects pattern breakout in DNSName",
+			hasError:     true,
+			domainFilter: *endpoint.NewDomainFilter([]string{"domain.com"}),
+			changes: &plan.Changes{
+				Create: []*endpoint.Endpoint{
+					{
+						DNSName:    "evil.org^$dnsrewrite=NOERROR;A;6.6.6.6#a.domain.com",
+						RecordType: endpoint.RecordTypeA,
+						Targets:    []string{"1.1.1.1"},
+					},
+				},
+			},
+		},
+		{
+			name:         "rejects newline injection in Target",
+			hasError:     true,
+			domainFilter: endpoint.DomainFilter{},
+			changes: &plan.Changes{
+				Create: []*endpoint.Endpoint{
+					{
+						DNSName:    "app.domain.com",
+						RecordType: endpoint.RecordTypeTXT,
+						Targets:    []string{"\"ok\"\n|evil.org^$dnsrewrite=NOERROR;A;6.6.6.6"},
+					},
+				},
+			},
+		},
+		{
+			name:         "rejects unquoted comma modifier injection in TXT target",
+			hasError:     true,
+			domainFilter: endpoint.DomainFilter{},
+			changes: &plan.Changes{
+				Create: []*endpoint.Endpoint{
+					{
+						DNSName:    "app.domain.com",
+						RecordType: endpoint.RecordTypeTXT,
+						Targets:    []string{"hello,badfilter"},
+					},
+				},
+			},
+		},
+		{
+			name:         "rejects quote breakout modifier injection in TXT target",
+			hasError:     true,
+			domainFilter: endpoint.DomainFilter{},
+			changes: &plan.Changes{
+				Create: []*endpoint.Endpoint{
+					{
+						DNSName:    "app.domain.com",
+						RecordType: endpoint.RecordTypeTXT,
+						Targets:    []string{"\"hello\",client=10.0.0.1"},
+					},
+				},
+			},
+		},
+		{
+			name:         "rejects invalid A record target",
+			hasError:     true,
+			domainFilter: endpoint.DomainFilter{},
+			changes: &plan.Changes{
+				Create: []*endpoint.Endpoint{
+					{
+						DNSName:    "app.domain.com",
+						RecordType: endpoint.RecordTypeA,
+						Targets:    []string{"1.1.1.1,badfilter"},
+					},
+				},
+			},
+		},
+		{
+			name:         "rejects invalid AAAA record target",
+			hasError:     true,
+			domainFilter: endpoint.DomainFilter{},
+			changes: &plan.Changes{
+				Create: []*endpoint.Endpoint{
+					{
+						DNSName:    "app.domain.com",
+						RecordType: endpoint.RecordTypeAAAA,
+						Targets:    []string{"1.1.1.1"},
+					},
+				},
+			},
+		},
+		{
+			name:         "rejects wildcard CNAME target",
+			hasError:     true,
+			domainFilter: endpoint.DomainFilter{},
+			changes: &plan.Changes{
+				Create: []*endpoint.Endpoint{
+					{
+						DNSName:    "app.domain.com",
+						RecordType: endpoint.RecordTypeCNAME,
+						Targets:    []string{"*.other.org"},
+					},
+				},
+			},
+		},
+		{
+			name:         "rejects invalid MX target",
+			hasError:     true,
+			domainFilter: endpoint.DomainFilter{},
+			changes: &plan.Changes{
+				Create: []*endpoint.Endpoint{
+					{
+						DNSName:    "app.domain.com",
+						RecordType: endpoint.RecordTypeMX,
+						Targets:    []string{"notanumber mail.domain.com"},
+					},
+				},
+			},
+		},
+		{
+			name:         "rejects invalid SRV target",
+			hasError:     true,
+			domainFilter: endpoint.DomainFilter{},
+			changes: &plan.Changes{
+				Create: []*endpoint.Endpoint{
+					{
+						DNSName:    "_sip._tcp.domain.com",
+						RecordType: endpoint.RecordTypeSRV,
+						Targets:    []string{"10 20 badport sip.domain.com"},
+					},
+				},
+			},
+		},
+		{
+			name:         "accepts valid wildcard, MX, SRV, and quoted TXT endpoints",
+			hasError:     false,
+			domainFilter: endpoint.DomainFilter{},
+			exactOrder:   true,
+			rules: []string{
+				"|*.domain.com^$dnsrewrite=NOERROR;A;1.1.1.1",
+				"|_sip._tcp.domain.com^$dnsrewrite=NOERROR;SRV;10 20 5060 .",
+				"|domain.com^$dnsrewrite=NOERROR;MX;10 mail.domain.com.",
+				"|domain.com^$dnsrewrite=NOERROR;TXT;\"heritage=external-dns,external-dns/owner=c1\"",
+			},
+			changes: &plan.Changes{
+				Create: []*endpoint.Endpoint{
+					{
+						DNSName:    "*.domain.com",
+						RecordType: endpoint.RecordTypeA,
+						Targets:    []string{"1.1.1.1"},
+					},
+					{
+						DNSName:    "_sip._tcp.domain.com",
+						RecordType: endpoint.RecordTypeSRV,
+						Targets:    []string{"10 20 5060 ."},
+					},
+					{
+						DNSName:    "domain.com",
+						RecordType: endpoint.RecordTypeMX,
+						Targets:    []string{"10 mail.domain.com."},
+					},
+					{
+						DNSName:    "domain.com",
+						RecordType: endpoint.RecordTypeTXT,
+						Targets:    []string{"\"heritage=external-dns,external-dns/owner=c1\""},
 					},
 				},
 			},
@@ -1196,4 +1481,84 @@ func (d *MockHTTPClient) SetFilteringRules(_ context.Context, rules []string) er
 
 func (d *MockHTTPClient) Status(_ context.Context) (bool, error) {
 	return true, nil
+}
+
+type threadSafeMockClient struct {
+	mu    sync.Mutex
+	rules []string
+}
+
+func (c *threadSafeMockClient) GetFilteringRules(_ context.Context) ([]string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]string, len(c.rules))
+	copy(out, c.rules)
+	return out, nil
+}
+
+func (c *threadSafeMockClient) SetFilteringRules(_ context.Context, rules []string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.rules = make([]string, len(rules))
+	copy(c.rules, rules)
+	return nil
+}
+
+func (c *threadSafeMockClient) Status(_ context.Context) (bool, error) {
+	return true, nil
+}
+
+func TestApplyChangesConcurrentAndNoSliceAliasing(t *testing.T) {
+	mc := &threadSafeMockClient{}
+	p := &AGProvider{
+		Configuration: &Configuration{},
+		client:        mc,
+		domainFilter:  &endpoint.DomainFilter{},
+	}
+
+	// Verify caller slices with spare capacity are not mutated by ApplyChanges.
+	createSlice := make([]*endpoint.Endpoint, 1, 4)
+	createSlice[0] = endpoint.NewEndpoint("a.domain.com", endpoint.RecordTypeA, "1.1.1.1")
+	updateOldSlice := make([]*endpoint.Endpoint, 1, 4)
+	updateOldSlice[0] = endpoint.NewEndpoint("old.domain.com", endpoint.RecordTypeA, "9.9.9.9")
+	changes := &plan.Changes{
+		Create:    createSlice,
+		UpdateOld: updateOldSlice,
+		UpdateNew: []*endpoint.Endpoint{endpoint.NewEndpoint("b.domain.com", endpoint.RecordTypeA, "2.2.2.2")},
+		Delete:    []*endpoint.Endpoint{endpoint.NewEndpoint("del.domain.com", endpoint.RecordTypeA, "8.8.8.8")},
+	}
+	require.NoError(t, p.ApplyChanges(context.Background(), changes))
+	assert.Len(t, createSlice, 1)
+	assert.Len(t, updateOldSlice, 1)
+
+	// Verify concurrent ApplyChanges and Records do not race or lose updates.
+	const workers = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, workers*2)
+	for i := range workers {
+		wg.Add(2)
+		go func(idx int) {
+			defer wg.Done()
+			ep := endpoint.NewEndpoint(fmt.Sprintf("w%d.domain.com", idx), endpoint.RecordTypeA, fmt.Sprintf("10.0.0.%d", idx+1))
+			if err := p.ApplyChanges(context.Background(), &plan.Changes{Create: []*endpoint.Endpoint{ep}}); err != nil {
+				errs <- err
+			}
+		}(i)
+		go func() {
+			defer wg.Done()
+			if _, err := p.Records(context.Background()); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+
+	records, err := p.Records(context.Background())
+	require.NoError(t, err)
+	// a.domain.com + b.domain.com + 8 worker endpoints = 10
+	assert.Len(t, records, workers+2)
 }
