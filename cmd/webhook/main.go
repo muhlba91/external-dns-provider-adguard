@@ -19,12 +19,13 @@ version: %s (%s)
 `
 
 var (
-	//nolint:gochecknoglobals // set at build time using ldflags
-	Version = "local"
-	//nolint:gochecknoglobals // set at build time using ldflags
-	Gitsha = "?"
+	// Version is the application version set at build time.
+	Version = "local" //nolint:gochecknoglobals // set at build time using ldflags
+	// Gitsha is the Git commit hash set at build time.
+	Gitsha = "?" //nolint:gochecknoglobals // set at build time using ldflags
 )
 
+// main is the entry point of the AdGuard Home ExternalDNS webhook.
 func main() {
 	_, _ = fmt.Fprintf(os.Stdout, banner, Version, Gitsha)
 
