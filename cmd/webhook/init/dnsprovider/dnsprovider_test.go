@@ -1,12 +1,15 @@
 package dnsprovider
 
 import (
+	"encoding/json"
 	"testing"
+
+	log "github.com/sirupsen/logrus"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/muhlba91/external-dns-provider-adguard/cmd/webhook/init/configuration"
 	"github.com/muhlba91/external-dns-provider-adguard/internal/adguard"
-	log "github.com/sirupsen/logrus"
-	"github.com/stretchr/testify/assert"
 )
 
 func TestInit(t *testing.T) {
@@ -18,6 +21,8 @@ func TestInit(t *testing.T) {
 		env           map[string]string
 		expectedError string
 		expectedFlags string
+		expectedJSON  string
+		matches       map[string]bool
 	}{
 		{
 			name:   "minimal config for adguard provider",
@@ -27,6 +32,7 @@ func TestInit(t *testing.T) {
 				"DRY_RUN":     "true",
 			},
 			expectedFlags: ",important",
+			expectedJSON:  `{}`,
 		},
 		{
 			name: "domain filter config for adguard provider",
@@ -39,6 +45,11 @@ func TestInit(t *testing.T) {
 				"DRY_RUN":     "true",
 			},
 			expectedFlags: ",important",
+			expectedJSON:  `{"include":["domain.com"],"exclude":["sub.domain.com"]}`,
+			matches: map[string]bool{
+				"app.domain.com": true,
+				"sub.domain.com": false,
+			},
 		},
 		{
 			name: "regex domain filter config for adguard provider",
@@ -51,6 +62,27 @@ func TestInit(t *testing.T) {
 				"DRY_RUN":     "true",
 			},
 			expectedFlags: ",important",
+			expectedJSON:  `{"regexInclude":"domain.com","regexExclude":"sub.domain.com"}`,
+			matches: map[string]bool{
+				"app.domain.com": true,
+				"sub.domain.com": false,
+			},
+		},
+		{
+			name: "regex domain exclusion only config for adguard provider",
+			config: configuration.Config{
+				RegexDomainExclusion: `\.cluster2\.domain\.com$`,
+			},
+			env: map[string]string{
+				"ADGUARD_URL": "https://domain.com",
+				"DRY_RUN":     "true",
+			},
+			expectedFlags: ",important",
+			expectedJSON:  `{"regexExclude":"\\.cluster2\\.domain\\.com$"}`,
+			matches: map[string]bool{
+				"app.cluster1.domain.com": true,
+				"app.cluster2.domain.com": false,
+			},
 		},
 		{
 			name:   "disable setting important flag for entries",
@@ -61,6 +93,21 @@ func TestInit(t *testing.T) {
 				"ADGUARD_SET_IMPORTANT_FLAG": "false",
 			},
 			expectedFlags: "",
+			expectedJSON:  `{}`,
+		},
+		{
+			name: "invalid regex domain filter",
+			config: configuration.Config{
+				RegexDomainFilter: "[invalid",
+			},
+			expectedError: "compiling regexp domain filter \"[invalid\": error parsing regexp: missing closing ]: `[invalid`",
+		},
+		{
+			name: "invalid regex domain exclusion",
+			config: configuration.Config{
+				RegexDomainExclusion: "[invalid",
+			},
+			expectedError: "compiling regexp domain filter exclusion \"[invalid\": error parsing regexp: missing closing ]: `[invalid`",
 		},
 		{
 			name:          "empty configuration",
@@ -82,10 +129,19 @@ func TestInit(t *testing.T) {
 				return
 			}
 
+			require.NoError(t, err, "error creating provider")
+			require.NotNil(t, dnsProvider)
 			assert.Equal(t, tc.expectedFlags, dnsProvider.(*adguard.AGProvider).Configuration.DNSEntryFlags())
 
-			assert.NoErrorf(t, err, "error creating provider")
-			assert.NotNil(t, dnsProvider)
+			df := dnsProvider.GetDomainFilter()
+			require.NotNil(t, df)
+			for domain, want := range tc.matches {
+				assert.Equal(t, want, df.Match(domain), "domain %s", domain)
+			}
+
+			raw, err := json.Marshal(df)
+			require.NoError(t, err)
+			assert.JSONEq(t, tc.expectedJSON, string(raw))
 		})
 	}
 }

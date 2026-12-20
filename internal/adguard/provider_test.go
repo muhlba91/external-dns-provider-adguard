@@ -2,10 +2,13 @@ package adguard
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"regexp"
 	"testing"
 
 	log "github.com/sirupsen/logrus"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"sigs.k8s.io/external-dns/endpoint"
@@ -14,12 +17,15 @@ import (
 
 type testCase struct {
 	name           string
+	config         *Configuration
 	filteringRules getFilteringRules
 	hasError       bool
 	requestError   error
 	endpoints      []*endpoint.Endpoint
 	changes        *plan.Changes
 	rules          []string
+	exactOrder     bool
+	expectNoCalls  bool
 	domainFilter   endpoint.DomainFilter
 	log.Ext1FieldLogger
 }
@@ -64,6 +70,86 @@ func TestNewAdguardProvider(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGetDomainFilter(t *testing.T) {
+	testCases := []struct {
+		name         string
+		domainFilter *endpoint.DomainFilter
+		expectedJSON string
+		matches      map[string]bool
+	}{
+		{
+			name:         "nil domain filter",
+			domainFilter: nil,
+			expectedJSON: `{}`,
+			matches: map[string]bool{
+				"app.cluster1.domain.com": true,
+				"app.cluster2.domain.com": true,
+			},
+		},
+		{
+			name:         "empty domain filter",
+			domainFilter: &endpoint.DomainFilter{},
+			expectedJSON: `{}`,
+			matches: map[string]bool{
+				"app.cluster1.domain.com": true,
+				"app.cluster2.domain.com": true,
+			},
+		},
+		{
+			name:         "include and exclude domain filter",
+			domainFilter: endpoint.NewDomainFilterWithExclusions([]string{"cluster1.domain.com"}, []string{"blocked.cluster1.domain.com"}),
+			expectedJSON: `{"include":["cluster1.domain.com"],"exclude":["blocked.cluster1.domain.com"]}`,
+			matches: map[string]bool{
+				"app.cluster1.domain.com":     true,
+				"blocked.cluster1.domain.com": false,
+				"app.cluster2.domain.com":     false,
+			},
+		},
+		{
+			name:         "regex domain filter",
+			domainFilter: endpoint.NewRegexDomainFilter(regexp.MustCompile(`\.cluster1\.domain\.com$`), regexp.MustCompile(`^internal\.`)),
+			expectedJSON: `{"regexInclude":"\\.cluster1\\.domain\\.com$","regexExclude":"^internal\\."}`,
+			matches: map[string]bool{
+				"app.cluster1.domain.com":      true,
+				"internal.cluster1.domain.com": false,
+				"app.cluster2.domain.com":      false,
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := NewAdguardProvider(tc.domainFilter, &Configuration{
+				URL:    "https://domain.com",
+				DryRun: true,
+			})
+			require.NoError(t, err)
+
+			df := p.GetDomainFilter()
+			require.NotNil(t, df)
+
+			for domain, want := range tc.matches {
+				assert.Equal(t, want, df.Match(domain), "domain %s", domain)
+			}
+
+			raw, err := json.Marshal(df)
+			require.NoError(t, err)
+			assert.JSONEq(t, tc.expectedJSON, string(raw))
+		})
+	}
+
+	t.Run("zero-value AGProvider nil domain filter", func(t *testing.T) {
+		p := &AGProvider{}
+		df := p.GetDomainFilter()
+		require.NotNil(t, df)
+		assert.True(t, df.Match("app.cluster1.domain.com"))
+
+		raw, err := json.Marshal(df)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{}`, string(raw))
+	})
 }
 
 func TestEndpointSupported(t *testing.T) {
@@ -161,6 +247,21 @@ func TestDeserializeToEndpoint(t *testing.T) {
 			name:     "TXT owner record",
 			text:     "|whoami.local^$dnsrewrite=NOERROR;TXT;heritage=external-dns,external-dns/owner=default,external-dns/resource=httproute/default/whoami-http-route,important",
 			endpoint: &endpoint.Endpoint{DNSName: "whoami.local", RecordType: endpoint.RecordTypeTXT, Targets: []string{"heritage=external-dns,external-dns/owner=default,external-dns/resource=httproute/default/whoami-http-route"}},
+		},
+		{
+			name:     "TXT owner record without important flag",
+			text:     "|whoami.local^$dnsrewrite=NOERROR;TXT;heritage=external-dns,external-dns/owner=default,external-dns/resource=httproute/default/whoami-http-route",
+			endpoint: &endpoint.Endpoint{DNSName: "whoami.local", RecordType: endpoint.RecordTypeTXT, Targets: []string{"heritage=external-dns,external-dns/owner=default,external-dns/resource=httproute/default/whoami-http-route"}},
+		},
+		{
+			name:     "quoted TXT owner record with important flag",
+			text:     "|whoami.local^$dnsrewrite=NOERROR;TXT;\"heritage=external-dns,external-dns/owner=cluster1,external-dns/resource=ingress/default/app\",important",
+			endpoint: &endpoint.Endpoint{DNSName: "whoami.local", RecordType: endpoint.RecordTypeTXT, Targets: []string{"\"heritage=external-dns,external-dns/owner=cluster1,external-dns/resource=ingress/default/app\""}},
+		},
+		{
+			name:     "quoted TXT owner record without important flag",
+			text:     "|whoami.local^$dnsrewrite=NOERROR;TXT;\"heritage=external-dns,external-dns/owner=cluster1,external-dns/resource=ingress/default/app\"",
+			endpoint: &endpoint.Endpoint{DNSName: "whoami.local", RecordType: endpoint.RecordTypeTXT, Targets: []string{"\"heritage=external-dns,external-dns/owner=cluster1,external-dns/resource=ingress/default/app\""}},
 		},
 		{
 			name:     "long TXT record",
@@ -840,18 +941,214 @@ func TestApplyChanges(t *testing.T) {
 			filteringRules: getFilteringRules{
 				UserRules: []string{},
 			},
+			changes: &plan.Changes{
+				Create: []*endpoint.Endpoint{
+					{
+						DNSName:    "domain.com",
+						RecordType: endpoint.RecordTypeA,
+						Targets:    []string{"1.1.1.1"},
+					},
+				},
+			},
 			requestError: fmt.Errorf("error"),
+		},
+		{
+			name:          "nil changes skips api calls",
+			hasError:      false,
+			domainFilter:  endpoint.DomainFilter{},
+			changes:       nil,
+			expectNoCalls: true,
+		},
+		{
+			name:          "empty changes skips api calls",
+			hasError:      false,
+			domainFilter:  endpoint.DomainFilter{},
+			changes:       &plan.Changes{},
+			expectNoCalls: true,
+		},
+		{
+			name: "preserves out-of-filter rules verbatim and skips out-of-filter changes",
+			config: &Configuration{
+				SetImportantFlag: true,
+			},
+			hasError:     false,
+			domainFilter: *endpoint.NewDomainFilter([]string{"cluster1.domain.com"}),
+			filteringRules: getFilteringRules{
+				UserRules: []string{
+					"@@||blocked.org",
+					"|app.cluster2.domain.com^$dnsrewrite=NOERROR;A;10.0.0.2",
+					"|app.cluster2.domain.com^$dnsrewrite=NOERROR;TXT;\"heritage=external-dns,external-dns/owner=cluster2,external-dns/resource=ingress/default/app\"",
+					"|old.cluster1.domain.com^$dnsrewrite=NOERROR;A;10.0.0.1,important",
+				},
+			},
+			exactOrder: true,
+			rules: []string{
+				"@@||blocked.org",
+				"|app.cluster2.domain.com^$dnsrewrite=NOERROR;A;10.0.0.2",
+				"|app.cluster2.domain.com^$dnsrewrite=NOERROR;TXT;\"heritage=external-dns,external-dns/owner=cluster2,external-dns/resource=ingress/default/app\"",
+				"|new.cluster1.domain.com^$dnsrewrite=NOERROR;A;10.0.0.10,important",
+			},
+			changes: &plan.Changes{
+				Create: []*endpoint.Endpoint{
+					{
+						DNSName:    "new.cluster1.domain.com",
+						RecordType: endpoint.RecordTypeA,
+						Targets:    []string{"10.0.0.10"},
+					},
+					{
+						DNSName:    "ignored.cluster2.domain.com",
+						RecordType: endpoint.RecordTypeA,
+						Targets:    []string{"10.0.0.20"},
+					},
+				},
+				UpdateOld: []*endpoint.Endpoint{
+					{
+						DNSName:    "app.cluster2.domain.com",
+						RecordType: endpoint.RecordTypeA,
+						Targets:    []string{"10.0.0.2"},
+					},
+				},
+				UpdateNew: []*endpoint.Endpoint{
+					{
+						DNSName:    "app.cluster2.domain.com",
+						RecordType: endpoint.RecordTypeA,
+						Targets:    []string{"10.0.0.3"},
+					},
+				},
+				Delete: []*endpoint.Endpoint{
+					{
+						DNSName:    "old.cluster1.domain.com",
+						RecordType: endpoint.RecordTypeA,
+						Targets:    []string{"10.0.0.1"},
+					},
+					{
+						DNSName:    "app.cluster2.domain.com",
+						RecordType: endpoint.RecordTypeA,
+						Targets:    []string{"10.0.0.2"},
+					},
+				},
+			},
+		},
+		{
+			name:          "only out-of-filter changes skips api calls",
+			hasError:      false,
+			domainFilter:  *endpoint.NewDomainFilter([]string{"cluster1.domain.com"}),
+			expectNoCalls: true,
+			changes: &plan.Changes{
+				Create: []*endpoint.Endpoint{
+					{
+						DNSName:    "new.cluster2.domain.com",
+						RecordType: endpoint.RecordTypeA,
+						Targets:    []string{"10.0.0.20"},
+					},
+				},
+				UpdateOld: []*endpoint.Endpoint{
+					{
+						DNSName:    "app.cluster2.domain.com",
+						RecordType: endpoint.RecordTypeA,
+						Targets:    []string{"10.0.0.2"},
+					},
+				},
+				UpdateNew: []*endpoint.Endpoint{
+					{
+						DNSName:    "app.cluster2.domain.com",
+						RecordType: endpoint.RecordTypeA,
+						Targets:    []string{"10.0.0.3"},
+					},
+				},
+				Delete: []*endpoint.Endpoint{
+					{
+						DNSName:    "old.cluster2.domain.com",
+						RecordType: endpoint.RecordTypeA,
+						Targets:    []string{"10.0.0.4"},
+					},
+				},
+			},
+		},
+		{
+			name:          "only nil endpoints in changes skips api calls",
+			hasError:      false,
+			domainFilter:  endpoint.DomainFilter{},
+			expectNoCalls: true,
+			changes: &plan.Changes{
+				Create:    []*endpoint.Endpoint{nil},
+				UpdateOld: []*endpoint.Endpoint{nil},
+				UpdateNew: []*endpoint.Endpoint{nil},
+				Delete:    []*endpoint.Endpoint{nil},
+			},
+		},
+		{
+			name:         "ignores nil endpoints alongside valid changes",
+			hasError:     false,
+			domainFilter: endpoint.DomainFilter{},
+			exactOrder:   true,
+			rules: []string{
+				"|a.domain.com^$dnsrewrite=NOERROR;A;1.1.1.1",
+			},
+			changes: &plan.Changes{
+				Create: []*endpoint.Endpoint{
+					nil,
+					{
+						DNSName:    "a.domain.com",
+						RecordType: endpoint.RecordTypeA,
+						Targets:    []string{"1.1.1.1"},
+					},
+				},
+				Delete: []*endpoint.Endpoint{nil},
+			},
+		},
+		{
+			name:         "deterministic rule ordering",
+			hasError:     false,
+			domainFilter: endpoint.DomainFilter{},
+			filteringRules: getFilteringRules{
+				UserRules: []string{
+					"@@||zeta.org",
+					"@@||alpha.org",
+				},
+			},
+			exactOrder: true,
+			rules: []string{
+				"@@||zeta.org",
+				"@@||alpha.org",
+				"|a.domain.com^$dnsrewrite=NOERROR;A;1.1.1.1",
+				"|b.domain.com^$dnsrewrite=NOERROR;A;2.2.2.2",
+				"|c.domain.com^$dnsrewrite=NOERROR;TXT;\"heritage=external-dns,external-dns/owner=cluster1,external-dns/resource=ingress/default/c\"",
+			},
+			changes: &plan.Changes{
+				Create: []*endpoint.Endpoint{
+					{
+						DNSName:    "c.domain.com",
+						RecordType: endpoint.RecordTypeTXT,
+						Targets:    []string{"\"heritage=external-dns,external-dns/owner=cluster1,external-dns/resource=ingress/default/c\""},
+					},
+					{
+						DNSName:    "a.domain.com",
+						RecordType: endpoint.RecordTypeA,
+						Targets:    []string{"1.1.1.1"},
+					},
+					{
+						DNSName:    "b.domain.com",
+						RecordType: endpoint.RecordTypeA,
+						Targets:    []string{"2.2.2.2"},
+					},
+				},
+			},
 		},
 	}
 
 	for i, tc := range testCases {
 		t.Run(fmt.Sprintf("%d. %s", i+1, tc.name), func(t *testing.T) {
+			cfg := tc.config
+			if cfg == nil {
+				cfg = &Configuration{}
+			}
 			mockHTTPClient = &MockHTTPClient{
 				testCase: tc,
 				t:        t,
 			}
 			testProvider = &AGProvider{
-				Configuration: &Configuration{},
+				Configuration: cfg,
 				client:        mockHTTPClient,
 				domainFilter:  &tc.domainFilter,
 			}
@@ -862,21 +1159,38 @@ func TestApplyChanges(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 			}
+			if tc.expectNoCalls {
+				require.False(t, mockHTTPClient.getCalled)
+				require.False(t, mockHTTPClient.setCalled)
+			} else if !tc.hasError {
+				require.True(t, mockHTTPClient.getCalled)
+				require.True(t, mockHTTPClient.setCalled)
+			} else {
+				require.False(t, mockHTTPClient.setCalled)
+			}
 		})
 	}
 }
 
 type MockHTTPClient struct {
-	t        *testing.T
-	testCase *testCase
+	t         *testing.T
+	testCase  *testCase
+	getCalled bool
+	setCalled bool
 }
 
 func (d *MockHTTPClient) GetFilteringRules(_ context.Context) ([]string, error) {
+	d.getCalled = true
 	return d.testCase.filteringRules.UserRules, d.testCase.requestError
 }
 
 func (d *MockHTTPClient) SetFilteringRules(_ context.Context, rules []string) error {
-	require.ElementsMatch(d.t, d.testCase.rules, rules)
+	d.setCalled = true
+	if d.testCase.exactOrder {
+		require.Equal(d.t, d.testCase.rules, rules)
+	} else {
+		require.ElementsMatch(d.t, d.testCase.rules, rules)
+	}
 	return nil
 }
 

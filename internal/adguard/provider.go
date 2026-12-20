@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	log "github.com/sirupsen/logrus"
@@ -50,6 +51,10 @@ func NewAdguardProvider(domainFilter *endpoint.DomainFilter, config *Configurati
 		return nil, fmt.Errorf("failed to create the adguard client: %w", err)
 	}
 
+	if domainFilter == nil {
+		domainFilter = &endpoint.DomainFilter{}
+	}
+
 	p := &AGProvider{
 		Configuration: config,
 		client:        c,
@@ -57,6 +62,14 @@ func NewAdguardProvider(domainFilter *endpoint.DomainFilter, config *Configurati
 	}
 
 	return p, nil
+}
+
+// GetDomainFilter returns the configured domain filter.
+func (p *AGProvider) GetDomainFilter() endpoint.DomainFilterInterface {
+	if p.domainFilter == nil {
+		return &endpoint.DomainFilter{}
+	}
+	return p.domainFilter
 }
 
 // Health checks if AdGuard is available
@@ -68,6 +81,11 @@ func (p *AGProvider) Health(ctx context.Context) bool {
 // ApplyChanges syncs the desired state with Adguard
 func (p *AGProvider) ApplyChanges(ctx context.Context, changes *plan.Changes) error {
 	log.Debugf("received changes: %+v", changes)
+
+	if !hasMatchingChanges(changes, p.domainFilter) {
+		log.Debug("no changes to apply")
+		return nil
+	}
 
 	or, err := p.client.GetFilteringRules(ctx)
 	if err != nil {
@@ -91,7 +109,13 @@ func (p *AGProvider) ApplyChanges(ctx context.Context, changes *plan.Changes) er
 			return fmt.Errorf("failed to parse rule %s: %w", r, err)
 		}
 
-		epk := ep.DNSName + ep.RecordType
+		// preserve rules outside this instance's domain filter verbatim
+		if !p.domainFilter.Match(ep.DNSName) {
+			rr = append(rr, r)
+			continue
+		}
+
+		epk := endpointKey(ep)
 		if eps[epk] != nil {
 			eps[epk].Targets = append(eps[epk].Targets, ep.Targets...)
 		} else {
@@ -101,7 +125,14 @@ func (p *AGProvider) ApplyChanges(ctx context.Context, changes *plan.Changes) er
 
 	// delete all records to be updated or deleted
 	for _, dep := range append(changes.UpdateOld, changes.Delete...) {
-		epk := dep.DNSName + dep.RecordType
+		if dep == nil {
+			continue
+		}
+		if !p.domainFilter.Match(dep.DNSName) {
+			log.Debugf("skipping out-of-filter endpoint: %s", dep)
+			continue
+		}
+		epk := endpointKey(dep)
 		if ep, ok := eps[epk]; ok {
 			for _, t := range dep.Targets {
 				for i, target := range ep.Targets {
@@ -122,12 +153,19 @@ func (p *AGProvider) ApplyChanges(ctx context.Context, changes *plan.Changes) er
 
 	// add all endpoints and targets to be created
 	for _, cep := range append(changes.Create, changes.UpdateNew...) {
+		if cep == nil {
+			continue
+		}
+		if !p.domainFilter.Match(cep.DNSName) {
+			log.Debugf("skipping out-of-filter endpoint: %s", cep)
+			continue
+		}
 		if !endpointSupported(cep) {
 			log.Warnf("requested unsupported endpoint creation: %s", cep)
 			continue
 		}
 
-		epk := cep.DNSName + cep.RecordType
+		epk := endpointKey(cep)
 		if ep, ok := eps[epk]; ok {
 			ep.Targets = append(ep.Targets, cep.Targets...)
 			log.Debugf("adding target %s to existing rule for %s %s", ep.Targets, ep.DNSName, ep.RecordType)
@@ -142,11 +180,13 @@ func (p *AGProvider) ApplyChanges(ctx context.Context, changes *plan.Changes) er
 		}
 	}
 
-	// convert endpoints to rules
+	// convert endpoints to rules in deterministic order
+	managed := make([]string, 0, len(eps))
 	for _, e := range eps {
-		s := serializeToString(e, p.Configuration.DNSEntryFlags())
-		rr = append(rr, s...)
+		managed = append(managed, serializeToString(e, p.Configuration.DNSEntryFlags())...)
 	}
+	slices.Sort(managed)
+	rr = append(rr, managed...)
 
 	return p.client.SetFilteringRules(ctx, rr)
 }
@@ -175,7 +215,7 @@ func (p *AGProvider) Records(ctx context.Context) ([]*endpoint.Endpoint, error) 
 			continue
 		}
 
-		epk := ep.DNSName + ep.RecordType
+		epk := endpointKey(ep)
 		if eep, ok := eps[epk]; ok {
 			eep.Targets = append(eep.Targets, ep.Targets...)
 			log.Debugf("found target %s for existing rule for %s %s", ep.Targets, ep.DNSName, ep.RecordType)
@@ -186,6 +226,24 @@ func (p *AGProvider) Records(ctx context.Context) ([]*endpoint.Endpoint, error) 
 	}
 
 	return maps.Values(eps), nil
+}
+
+func endpointKey(e *endpoint.Endpoint) string {
+	return e.DNSName + "\x00" + e.RecordType
+}
+
+func hasMatchingChanges(changes *plan.Changes, filter *endpoint.DomainFilter) bool {
+	if changes == nil {
+		return false
+	}
+	for _, list := range [][]*endpoint.Endpoint{changes.Create, changes.UpdateOld, changes.UpdateNew, changes.Delete} {
+		for _, ep := range list {
+			if ep != nil && filter.Match(ep.DNSName) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func endpointSupported(e *endpoint.Endpoint) bool {
@@ -216,12 +274,8 @@ func deserializeToEndpoint(rule string) (*endpoint.Endpoint, error) {
 
 	d := strings.TrimPrefix(dp[0], "|")
 
-	// TXT records can contain commas, so we need to ensure we don't split them incorrectly
-	t := p[2]
-	lc := strings.LastIndex(p[2], ",")
-	if lc > 0 {
-		t = p[2][:lc]
-	}
+	// strip only the provider's modifier so commas inside TXT values stay intact
+	t := strings.TrimSuffix(p[2], importantFlag)
 
 	// see serializeToString for the format
 	r := &endpoint.Endpoint{

@@ -20,15 +20,24 @@ func Init(config configuration.Config) (adguard.Provider, error) {
 	var domainFilter *endpoint.DomainFilter
 	createMsg := "creating adguard provider with "
 
-	if config.RegexDomainFilter != "" {
-		createMsg += fmt.Sprintf("regexp domain filter: '%s', ", config.RegexDomainFilter)
-		if config.RegexDomainExclusion != "" {
-			createMsg += fmt.Sprintf("with exclusion: '%s', ", config.RegexDomainExclusion)
+	if config.RegexDomainFilter != "" || config.RegexDomainExclusion != "" {
+		var err error
+		var regexInclude, regexExclude *regexp.Regexp
+		if config.RegexDomainFilter != "" {
+			createMsg += fmt.Sprintf("regexp domain filter: '%s', ", config.RegexDomainFilter)
+			regexInclude, err = regexp.Compile(config.RegexDomainFilter)
+			if err != nil {
+				return nil, fmt.Errorf("compiling regexp domain filter %q: %w", config.RegexDomainFilter, err)
+			}
 		}
-		domainFilter = endpoint.NewRegexDomainFilter(
-			regexp.MustCompile(config.RegexDomainFilter),
-			regexp.MustCompile(config.RegexDomainExclusion),
-		)
+		if config.RegexDomainExclusion != "" {
+			createMsg += fmt.Sprintf("regexp domain filter exclusion: '%s', ", config.RegexDomainExclusion)
+			regexExclude, err = regexp.Compile(config.RegexDomainExclusion)
+			if err != nil {
+				return nil, fmt.Errorf("compiling regexp domain filter exclusion %q: %w", config.RegexDomainExclusion, err)
+			}
+		}
+		domainFilter = endpoint.NewRegexDomainFilter(regexInclude, regexExclude)
 	} else {
 		if len(config.DomainFilter) > 0 {
 			createMsg += fmt.Sprintf("domain filter: '%s', ", strings.Join(config.DomainFilter, ","))

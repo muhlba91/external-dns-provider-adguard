@@ -1,5 +1,7 @@
 package adguard
 
+const importantFlag = ",important"
+
 // Configuration holds configuration from environmental variables
 type Configuration struct {
 	URL  string `env:"ADGUARD_URL,notEmpty"`
@@ -14,7 +16,7 @@ type Configuration struct {
 func (c *Configuration) DNSEntryFlags() string {
 	flags := ""
 	if c.SetImportantFlag {
-		flags += ",important"
+		flags += importantFlag
 	}
 	return flags
 }
