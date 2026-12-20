@@ -38,6 +38,14 @@ signs:
       - "${artifact}"
     artifacts: all
     output: true
+docker_signs:
+  - cmd: cosign
+    artifacts: all
+    args:
+      - sign
+      - --yes
+      - "${artifact}@${digest}"
+    output: true
 sboms:
   - artifacts: archive
   - id: source
