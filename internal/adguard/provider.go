@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,17 +49,25 @@ var (
 
 // NewAdguardProvider initializes a new provider
 func NewAdguardProvider(domainFilter *endpoint.DomainFilter, config *Configuration) (Provider, error) {
-	log.Debugf("using adguard at %s", config.URL)
-
-	// URL adjustment according to the specification
-	if !strings.HasSuffix(config.URL, "/") {
-		config.URL = config.URL + "/"
-	}
-	if !strings.HasSuffix(config.URL, "control/") {
-		config.URL = config.URL + "control/"
+	if config == nil {
+		return nil, errors.New("adguard configuration must not be nil")
 	}
 
-	c, err := newAdguardClient(config)
+	cfg := *config
+	normalizedURL, err := normalizeAdguardURL(cfg.URL)
+	if err != nil {
+		return nil, fmt.Errorf("invalid adguard url: %w", err)
+	}
+	cfg.URL = normalizedURL
+
+	if parsedURL, err := url.Parse(cfg.URL); err == nil {
+		log.Debugf("using adguard at %s", parsedURL.Redacted())
+		if parsedURL.Scheme == "http" && (cfg.User != "" || cfg.Password != "") {
+			log.Warn("adguard url uses cleartext http with basic authentication")
+		}
+	}
+
+	c, err := newAdguardClient(&cfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the adguard client: %w", err)
 	}
@@ -68,12 +77,34 @@ func NewAdguardProvider(domainFilter *endpoint.DomainFilter, config *Configurati
 	}
 
 	p := &AGProvider{
-		Configuration: config,
+		Configuration: &cfg,
 		client:        c,
 		domainFilter:  domainFilter,
 	}
 
 	return p, nil
+}
+
+func normalizeAdguardURL(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("url %q must include http or https scheme and host", u.Redacted())
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("url %q must not include query parameters or fragments", u.Redacted())
+	}
+
+	if !strings.HasSuffix(u.Path, "/") {
+		u.Path += "/"
+	}
+	if !strings.HasSuffix(u.Path, "/control/") {
+		u.Path += "control/"
+	}
+
+	return u.String(), nil
 }
 
 // GetDomainFilter returns the configured domain filter.
@@ -86,7 +117,11 @@ func (p *AGProvider) GetDomainFilter() endpoint.DomainFilterInterface {
 
 // Health checks if AdGuard is available
 func (p *AGProvider) Health(ctx context.Context) bool {
-	s, _ := p.client.Status(ctx)
+	s, err := p.client.Status(ctx)
+	if err != nil {
+		log.WithError(err).Warn("adguard health check failed")
+		return false
+	}
 	return s
 }
 
