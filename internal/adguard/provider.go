@@ -57,9 +57,7 @@ type AGProvider struct {
 	domainFilter    *endpoint.DomainFilter
 }
 
-var (
-	errNotManaged = fmt.Errorf("not managed by external-dns")
-)
+var errNotManaged = errors.New("not managed by external-dns")
 
 // NewAdguardProvider initializes a new AdGuard Home provider.
 // domainFilter: Domain filter limiting which records this provider manages.
@@ -76,7 +74,7 @@ func NewAdguardProvider(domainFilter *endpoint.DomainFilter, config *Configurati
 	}
 	cfg.URL = normalizedURL
 
-	if parsedURL, err := url.Parse(cfg.URL); err == nil {
+	if parsedURL, parseErr := url.Parse(cfg.URL); parseErr == nil {
 		log.Debugf("using adguard at %s", parsedURL.Redacted())
 		if parsedURL.Scheme == schemeHTTP && (cfg.User != "" || cfg.Password != "" || parsedURL.User != nil) {
 			log.Warn("adguard url uses cleartext http with basic authentication")
@@ -206,148 +204,194 @@ func (p *AGProvider) ApplyChanges(ctx context.Context, changes *plan.Changes) er
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	or, err := p.client.GetFilteringRules(ctx)
+	existingRules, err := p.client.GetFilteringRules(ctx)
 	if err != nil {
 		return err
 	}
 
-	// resulting rules
-	rr := make([]string, 0)
-	// list of endpoints to create - endpoints are referenced by dns name and record type
-	eps := make(map[string]*endpoint.Endpoint)
+	resultRules, managedEndpoints, err := collectManagedEndpoints(existingRules, p.domainFilter)
+	if err != nil {
+		return err
+	}
 
-	// collect all non-managed rules and existing endpoints managed by external-dns
-	for _, r := range or {
-		ep, err := deserializeToEndpoint(r)
-		if err != nil {
-			// rules not managed by external-dns are kept
-			if errors.Is(err, errNotManaged) {
-				rr = append(rr, r)
+	skipUpdateOld := invalidUpdateKeys(changes.UpdateNew, p.domainFilter)
+	applyRemovals(managedEndpoints, changes, p.domainFilter, skipUpdateOld)
+	applyAdditions(managedEndpoints, changes, p.domainFilter)
+
+	managedRules := serializeManagedRules(managedEndpoints, p.Configuration.DNSEntryFlags())
+	resultRules = append(resultRules, managedRules...)
+
+	return p.client.SetFilteringRules(ctx, resultRules)
+}
+
+func collectManagedEndpoints(
+	existingRules []string,
+	filter *endpoint.DomainFilter,
+) ([]string, map[string]*endpoint.Endpoint, error) {
+	preserved := make([]string, 0)
+	managed := make(map[string]*endpoint.Endpoint)
+
+	for _, rule := range existingRules {
+		ep, parseErr := deserializeToEndpoint(rule)
+		if parseErr != nil {
+			if errors.Is(parseErr, errNotManaged) {
+				preserved = append(preserved, rule)
 				continue
 			}
-			return fmt.Errorf("failed to parse rule %s: %w", r, err)
+			return nil, nil, fmt.Errorf("failed to parse rule %s: %w", rule, parseErr)
 		}
 
 		// preserve rules outside this instance's domain filter verbatim
-		if !p.domainFilter.Match(ep.DNSName) {
-			rr = append(rr, r)
+		if !filter.Match(ep.DNSName) {
+			preserved = append(preserved, rule)
 			continue
 		}
 
-		epk := endpointKey(ep)
-		if eps[epk] != nil {
-			for _, t := range ep.Targets {
-				if !slices.Contains(eps[epk].Targets, t) {
-					eps[epk].Targets = append(eps[epk].Targets, t)
-				}
-			}
+		key := endpointKey(ep)
+		if existing, ok := managed[key]; ok {
+			mergeEndpointTargets(existing, ep.Targets)
 		} else {
-			eps[epk] = ep
+			managed[key] = ep
 		}
 	}
 
-	// identify invalid or unsupported UpdateNew entries before applying UpdateOld so existing rules are kept
-	skipUpdateOld := make(map[string]struct{})
-	for _, cep := range changes.UpdateNew {
-		if cep == nil || !p.domainFilter.Match(cep.DNSName) {
+	return preserved, managed, nil
+}
+
+func mergeEndpointTargets(dst *endpoint.Endpoint, targets endpoint.Targets) {
+	for _, target := range targets {
+		if !slices.Contains(dst.Targets, target) {
+			dst.Targets = append(dst.Targets, target)
+		}
+	}
+}
+
+func uniqueTargets(targets endpoint.Targets) endpoint.Targets {
+	result := make(endpoint.Targets, 0, len(targets))
+	for _, target := range targets {
+		if !slices.Contains(result, target) {
+			result = append(result, target)
+		}
+	}
+	return result
+}
+
+func invalidUpdateKeys(updates []*endpoint.Endpoint, filter *endpoint.DomainFilter) map[string]struct{} {
+	skip := make(map[string]struct{})
+	for _, ep := range updates {
+		if ep == nil || !filter.Match(ep.DNSName) {
 			continue
 		}
-		if !endpointSupported(cep) || validateEndpoint(cep) != nil {
-			skipUpdateOld[endpointKey(cep)] = struct{}{}
+		if !endpointSupported(ep) || validateEndpoint(ep) != nil {
+			skip[endpointKey(ep)] = struct{}{}
 		}
 	}
+	return skip
+}
 
-	// delete all records to be updated or deleted
-	for listIdx, list := range [][]*endpoint.Endpoint{changes.UpdateOld, changes.Delete} {
-		isUpdateOld := listIdx == 0
-		for _, dep := range list {
-			if dep == nil {
-				continue
-			}
-			if !p.domainFilter.Match(dep.DNSName) {
-				log.Debugf("skipping out-of-filter endpoint: %s", dep)
-				continue
-			}
-			epk := endpointKey(dep)
-			if isUpdateOld {
-				if _, skip := skipUpdateOld[epk]; skip {
-					log.Warnf("keeping existing rule for %s %s because replacement endpoint is invalid", dep.DNSName, dep.RecordType)
-					continue
-				}
-			}
-			if ep, ok := eps[epk]; ok {
-				for _, t := range dep.Targets {
-					for i, target := range ep.Targets {
-						if target == t {
-							ep.Targets = append(ep.Targets[:i], ep.Targets[i+1:]...)
-							log.Debugf("deleting target %s for %s %s", t, dep.DNSName, dep.RecordType)
-							break
-						}
-					}
-					if len(ep.Targets) == 0 {
-						delete(eps, epk)
-						log.Debugf("deleting rule %s %s", dep.DNSName, dep.RecordType)
-						break
-					}
-				}
-			}
+func applyRemovals(
+	managed map[string]*endpoint.Endpoint,
+	changes *plan.Changes,
+	filter *endpoint.DomainFilter,
+	skipUpdateOld map[string]struct{},
+) {
+	removeEndpointList(managed, changes.UpdateOld, filter, skipUpdateOld)
+	removeEndpointList(managed, changes.Delete, filter, nil)
+}
+
+func removeEndpointList(
+	managed map[string]*endpoint.Endpoint,
+	list []*endpoint.Endpoint,
+	filter *endpoint.DomainFilter,
+	skipKeys map[string]struct{},
+) {
+	for _, ep := range list {
+		if ep == nil {
+			continue
 		}
+		if !filter.Match(ep.DNSName) {
+			log.Debugf("skipping out-of-filter endpoint: %s", ep)
+			continue
+		}
+		key := endpointKey(ep)
+		if _, skip := skipKeys[key]; skip {
+			log.Warnf("keeping existing rule for %s %s because replacement endpoint is invalid", ep.DNSName, ep.RecordType)
+			continue
+		}
+		removeEndpointTargets(managed, key, ep)
+	}
+}
+
+func removeEndpointTargets(managed map[string]*endpoint.Endpoint, key string, toRemove *endpoint.Endpoint) {
+	existing, ok := managed[key]
+	if !ok {
+		return
 	}
 
-	// add all endpoints and targets to be created
+	for _, target := range toRemove.Targets {
+		if idx := slices.Index(existing.Targets, target); idx >= 0 {
+			existing.Targets = append(existing.Targets[:idx], existing.Targets[idx+1:]...)
+			log.Debugf("deleting target %s for %s %s", target, toRemove.DNSName, toRemove.RecordType)
+		}
+		if len(existing.Targets) == 0 {
+			delete(managed, key)
+			log.Debugf("deleting rule %s %s", toRemove.DNSName, toRemove.RecordType)
+			return
+		}
+	}
+}
+
+func applyAdditions(
+	managed map[string]*endpoint.Endpoint,
+	changes *plan.Changes,
+	filter *endpoint.DomainFilter,
+) {
 	for _, list := range [][]*endpoint.Endpoint{changes.Create, changes.UpdateNew} {
-		for _, cep := range list {
-			if cep == nil {
-				continue
-			}
-			if !p.domainFilter.Match(cep.DNSName) {
-				log.Debugf("skipping out-of-filter endpoint: %s", cep)
-				continue
-			}
-			if !endpointSupported(cep) {
-				log.Warnf("requested unsupported endpoint creation: %s", cep)
-				continue
-			}
-			if err := validateEndpoint(cep); err != nil {
-				log.Warnf("skipping invalid endpoint %q (%s): %v", cep.DNSName, cep.RecordType, err)
-				continue
-			}
-
-			epk := endpointKey(cep)
-			if ep, ok := eps[epk]; ok {
-				for _, t := range cep.Targets {
-					if !slices.Contains(ep.Targets, t) {
-						ep.Targets = append(ep.Targets, t)
-					}
-				}
-				log.Debugf("adding target %s to existing rule for %s %s", cep.Targets, ep.DNSName, ep.RecordType)
-			} else {
-				targets := make(endpoint.Targets, 0, len(cep.Targets))
-				for _, t := range cep.Targets {
-					if !slices.Contains(targets, t) {
-						targets = append(targets, t)
-					}
-				}
-				ep = &endpoint.Endpoint{
-					DNSName:    cep.DNSName,
-					RecordType: cep.RecordType,
-					Targets:    targets,
-				}
-				eps[epk] = ep
-				log.Debugf("adding rule %s", cep)
-			}
+		for _, ep := range list {
+			addEndpoint(managed, ep, filter)
 		}
 	}
+}
 
-	// convert endpoints to rules in deterministic order
-	managed := make([]string, 0, len(eps))
-	for _, e := range eps {
-		managed = append(managed, serializeToString(e, p.Configuration.DNSEntryFlags())...)
+func addEndpoint(managed map[string]*endpoint.Endpoint, ep *endpoint.Endpoint, filter *endpoint.DomainFilter) {
+	if ep == nil {
+		return
 	}
-	slices.Sort(managed)
-	rr = append(rr, managed...)
+	if !filter.Match(ep.DNSName) {
+		log.Debugf("skipping out-of-filter endpoint: %s", ep)
+		return
+	}
+	if !endpointSupported(ep) {
+		log.Warnf("requested unsupported endpoint creation: %s", ep)
+		return
+	}
+	if err := validateEndpoint(ep); err != nil {
+		log.Warnf("skipping invalid endpoint %q (%s): %v", ep.DNSName, ep.RecordType, err)
+		return
+	}
 
-	return p.client.SetFilteringRules(ctx, rr)
+	key := endpointKey(ep)
+	if existing, ok := managed[key]; ok {
+		mergeEndpointTargets(existing, ep.Targets)
+		log.Debugf("adding target %s to existing rule for %s %s", ep.Targets, existing.DNSName, existing.RecordType)
+		return
+	}
+
+	managed[key] = &endpoint.Endpoint{
+		DNSName:    ep.DNSName,
+		RecordType: ep.RecordType,
+		Targets:    uniqueTargets(ep.Targets),
+	}
+	log.Debugf("adding rule %s", ep)
+}
+
+func serializeManagedRules(managed map[string]*endpoint.Endpoint, flags string) []string {
+	rules := make([]string, 0, len(managed))
+	for _, ep := range managed {
+		rules = append(rules, serializeToString(ep, flags)...)
+	}
+	slices.Sort(rules)
+	return rules
 }
 
 // Records reads all managed endpoints from AdGuard Home.
@@ -363,37 +407,32 @@ func (p *AGProvider) Records(ctx context.Context) ([]*endpoint.Endpoint, error) 
 
 	// deserialize all endpoints managed by external-dns
 	// endpoints are referenced by dns name and record type
-	eps := make(map[string]*endpoint.Endpoint)
+	managed := make(map[string]*endpoint.Endpoint)
 	for _, rule := range resp {
-		ep, err := deserializeToEndpoint(rule)
-		if err != nil {
-			// unmanaged rules are ignored
-			if errors.Is(err, errNotManaged) {
+		ep, parseErr := deserializeToEndpoint(rule)
+		if parseErr != nil {
+			if errors.Is(parseErr, errNotManaged) {
 				continue
 			}
-			return nil, err
+			return nil, parseErr
 		}
 
 		if !p.domainFilter.Match(ep.DNSName) {
 			continue
 		}
 
-		epk := endpointKey(ep)
-		if eep, ok := eps[epk]; ok {
-			for _, t := range ep.Targets {
-				if !slices.Contains(eep.Targets, t) {
-					eep.Targets = append(eep.Targets, t)
-				}
-			}
+		key := endpointKey(ep)
+		if existing, ok := managed[key]; ok {
+			mergeEndpointTargets(existing, ep.Targets)
 			log.Debugf("found target %s for existing rule for %s %s", ep.Targets, ep.DNSName, ep.RecordType)
 		} else {
-			eps[epk] = ep
+			managed[key] = ep
 			log.Debugf("found rule %s", ep)
 		}
 	}
 
-	records := make([]*endpoint.Endpoint, 0, len(eps))
-	for _, ep := range eps {
+	records := make([]*endpoint.Endpoint, 0, len(managed))
+	for _, ep := range managed {
 		records = append(records, ep)
 	}
 	slices.SortFunc(records, func(a, b *endpoint.Endpoint) int {
@@ -469,20 +508,31 @@ func validateDNSName(name string, allowWildcard, allowLabelWildcard bool) error 
 		}
 	}
 	for _, label := range strings.Split(trimmed, ".") {
-		if len(label) == 0 || len(label) > maxDNSLabelLen {
-			return fmt.Errorf("invalid dns label %q in %q", label, name)
-		}
-		if label[0] == '-' || label[len(label)-1] == '-' {
-			return fmt.Errorf("invalid dns label %q in %q", label, name)
-		}
-		for _, r := range label {
-			isAlphaNum := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
-			if !isAlphaNum && r != '-' && r != '_' && (!allowLabelWildcard || r != '*') {
-				return fmt.Errorf("invalid character %q in dns name %q", r, name)
-			}
+		if err := validateDNSLabel(label, name, allowLabelWildcard); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+func validateDNSLabel(label, fullName string, allowLabelWildcard bool) error {
+	if len(label) == 0 || len(label) > maxDNSLabelLen {
+		return fmt.Errorf("invalid dns label %q in %q", label, fullName)
+	}
+	if label[0] == '-' || label[len(label)-1] == '-' {
+		return fmt.Errorf("invalid dns label %q in %q", label, fullName)
+	}
+	for _, r := range label {
+		if !isValidDNSLabelRune(r, allowLabelWildcard) {
+			return fmt.Errorf("invalid character %q in dns name %q", r, fullName)
+		}
+	}
+	return nil
+}
+
+func isValidDNSLabelRune(r rune, allowWildcard bool) bool {
+	isAlphaNum := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
+	return isAlphaNum || r == '-' || r == '_' || (allowWildcard && r == '*')
 }
 
 func validateTarget(recordType, target string, strictTXT bool) error {
@@ -505,31 +555,9 @@ func validateTarget(recordType, target string, strictTXT bool) error {
 	case endpoint.RecordTypeCNAME, endpoint.RecordTypeNS, endpoint.RecordTypePTR:
 		return validateDNSName(target, false, false)
 	case endpoint.RecordTypeMX:
-		fields := strings.Split(target, " ")
-		if len(fields) != mxFieldCount {
-			return fmt.Errorf("invalid mx target %q", target)
-		}
-		if _, err := strconv.ParseUint(fields[0], 10, 16); err != nil {
-			return fmt.Errorf("invalid mx preference in %q: %w", target, err)
-		}
-		if fields[0] == "0" && fields[1] == "." {
-			return nil
-		}
-		return validateDNSName(fields[1], false, false)
+		return validateMXTarget(target)
 	case endpoint.RecordTypeSRV:
-		fields := strings.Split(target, " ")
-		if len(fields) != srvFieldCount {
-			return fmt.Errorf("invalid srv target %q", target)
-		}
-		for _, num := range fields[:srvTargetIndex] {
-			if _, err := strconv.ParseUint(num, 10, 16); err != nil {
-				return fmt.Errorf("invalid srv numeric field in %q: %w", target, err)
-			}
-		}
-		if fields[srvTargetIndex] == "." {
-			return nil
-		}
-		return validateDNSName(fields[srvTargetIndex], false, false)
+		return validateSRVTarget(target)
 	case endpoint.RecordTypeTXT:
 		if strictTXT {
 			return validateTXTTarget(target)
@@ -538,6 +566,36 @@ func validateTarget(recordType, target string, strictTXT bool) error {
 	default:
 		return fmt.Errorf("unsupported record type %q", recordType)
 	}
+}
+
+func validateMXTarget(target string) error {
+	fields := strings.Split(target, " ")
+	if len(fields) != mxFieldCount {
+		return fmt.Errorf("invalid mx target %q", target)
+	}
+	if _, err := strconv.ParseUint(fields[0], 10, 16); err != nil {
+		return fmt.Errorf("invalid mx preference in %q: %w", target, err)
+	}
+	if fields[0] == "0" && fields[1] == "." {
+		return nil
+	}
+	return validateDNSName(fields[1], false, false)
+}
+
+func validateSRVTarget(target string) error {
+	fields := strings.Split(target, " ")
+	if len(fields) != srvFieldCount {
+		return fmt.Errorf("invalid srv target %q", target)
+	}
+	for _, num := range fields[:srvTargetIndex] {
+		if _, err := strconv.ParseUint(num, 10, 16); err != nil {
+			return fmt.Errorf("invalid srv numeric field in %q: %w", target, err)
+		}
+	}
+	if fields[srvTargetIndex] == "." {
+		return nil
+	}
+	return validateDNSName(fields[srvTargetIndex], false, false)
 }
 
 func validateTXTTarget(target string) error {
