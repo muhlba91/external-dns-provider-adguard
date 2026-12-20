@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/muhlba91/external-dns-provider-adguard/cmd/webhook/init/configuration"
 	"github.com/muhlba91/external-dns-provider-adguard/cmd/webhook/init/dnsprovider"
@@ -18,12 +19,14 @@ version: %s (%s)
 `
 
 var (
+	//nolint:gochecknoglobals // set at build time using ldflags
 	Version = "local"
-	Gitsha  = "?"
+	//nolint:gochecknoglobals // set at build time using ldflags
+	Gitsha = "?"
 )
 
 func main() {
-	fmt.Printf(banner, Version, Gitsha)
+	_, _ = fmt.Fprintf(os.Stdout, banner, Version, Gitsha)
 
 	logging.Init()
 
@@ -43,7 +46,7 @@ func main() {
 		_ = srv.Close()
 		log.Fatalf("failed to start healthz server: %v", err)
 	}
-	if err := server.ShutdownGracefully(srv, healthz, srvErr, healthzErr); err != nil {
-		log.Fatalf("server exited with error: %v", err)
+	if shutdownErr := server.ShutdownGracefully(srv, healthz, srvErr, healthzErr); shutdownErr != nil {
+		log.Fatalf("server exited with error: %v", shutdownErr)
 	}
 }

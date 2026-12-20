@@ -1,4 +1,4 @@
-package adguard
+package adguard //nolint:testpackage // tests unexported provider internals
 
 import (
 	"context"
@@ -32,11 +32,7 @@ type testCase struct {
 	exactOrder     bool
 	expectNoCalls  bool
 	domainFilter   endpoint.DomainFilter
-	log.Ext1FieldLogger
 }
-
-var mockHTTPClient *MockHTTPClient
-var testProvider Provider
 
 func TestNewAdguardProvider(t *testing.T) {
 	log.SetLevel(log.DebugLevel)
@@ -752,17 +748,17 @@ func TestRecords(t *testing.T) {
 			filteringRules: getFilteringRules{
 				UserRules: []string{},
 			},
-			requestError: fmt.Errorf("error"),
+			requestError: errors.New("error"),
 		},
 	}
 
 	for i, tc := range testCases {
 		t.Run(fmt.Sprintf("%d. %s", i+1, tc.name), func(t *testing.T) {
-			mockHTTPClient = &MockHTTPClient{
+			mockHTTPClient := &MockHTTPClient{
 				testCase: tc,
 				t:        t,
 			}
-			testProvider = &AGProvider{
+			testProvider := &AGProvider{
 				client:       mockHTTPClient,
 				domainFilter: &tc.domainFilter,
 			}
@@ -1630,7 +1626,7 @@ func TestApplyChanges(t *testing.T) {
 					},
 				},
 			},
-			requestError: fmt.Errorf("error"),
+			requestError: errors.New("error"),
 		},
 		{
 			name:          "nil changes skips api calls",
@@ -1853,11 +1849,11 @@ func TestApplyChanges(t *testing.T) {
 			if cfg == nil {
 				cfg = &Configuration{}
 			}
-			mockHTTPClient = &MockHTTPClient{
+			mockHTTPClient := &MockHTTPClient{
 				testCase: tc,
 				t:        t,
 			}
-			testProvider = &AGProvider{
+			testProvider := &AGProvider{
 				Configuration: cfg,
 				client:        mockHTTPClient,
 				domainFilter:  &tc.domainFilter,
@@ -1869,15 +1865,16 @@ func TestApplyChanges(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 			}
-			if tc.expectNoCalls {
+			switch {
+			case tc.expectNoCalls:
 				require.False(t, mockHTTPClient.getCalled)
 				require.False(t, mockHTTPClient.setCalled)
-			} else if !tc.hasError {
+			case !tc.hasError:
 				require.True(t, mockHTTPClient.getCalled)
 				require.True(t, mockHTTPClient.setCalled)
-			} else if tc.setError == nil {
+			case tc.setError == nil:
 				require.False(t, mockHTTPClient.setCalled)
-			} else {
+			default:
 				require.True(t, mockHTTPClient.setCalled)
 			}
 		})

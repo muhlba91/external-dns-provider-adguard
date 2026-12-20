@@ -16,13 +16,13 @@ const (
 
 // Configuration holds configuration from environmental variables
 type Configuration struct {
-	URL              string `env:"ADGUARD_URL,notEmpty"`
-	User             string `env:"ADGUARD_USER"`
+	URL              string `env:"ADGUARD_URL,notEmpty" json:"URL"`
+	User             string `env:"ADGUARD_USER" json:"User"`
 	Password         string `env:"ADGUARD_PASSWORD" json:"-"`
-	DryRun           bool   `env:"DRY_RUN" envDefault:"false"`
-	SetImportantFlag bool   `env:"ADGUARD_SET_IMPORTANT_FLAG" envDefault:"true"`
+	DryRun           bool   `env:"DRY_RUN" envDefault:"false" json:"DryRun"`
+	SetImportantFlag bool   `env:"ADGUARD_SET_IMPORTANT_FLAG" envDefault:"true" json:"SetImportantFlag"`
 	// Timeout is the HTTP client timeout for AdGuard Home requests. Defaults to 15s.
-	Timeout time.Duration `env:"ADGUARD_TIMEOUT" envDefault:"15s"`
+	Timeout time.Duration `env:"ADGUARD_TIMEOUT" envDefault:"15s" json:"Timeout"`
 }
 
 func redactURL(raw string) string {
@@ -62,7 +62,7 @@ func (c Configuration) MarshalJSON() ([]byte, error) {
 }
 
 // DNSEntryFlags returns additional flags set for DNS entries
-func (c *Configuration) DNSEntryFlags() string {
+func (c Configuration) DNSEntryFlags() string {
 	flags := ""
 	if c.SetImportantFlag {
 		flags += importantFlag

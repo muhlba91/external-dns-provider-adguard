@@ -1,4 +1,4 @@
-package adguard
+package adguard_test
 
 import (
 	"encoding/json"
@@ -10,6 +10,8 @@ import (
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/muhlba91/external-dns-provider-adguard/internal/adguard"
 )
 
 func TestDNSEntryFlags(t *testing.T) {
@@ -17,17 +19,17 @@ func TestDNSEntryFlags(t *testing.T) {
 
 	cases := []struct {
 		name          string
-		config        Configuration
+		config        adguard.Configuration
 		expectedFlags string
 	}{
 		{
 			name:          "minimal config for adguard provider",
-			config:        Configuration{},
+			config:        adguard.Configuration{},
 			expectedFlags: "",
 		},
 		{
 			name: "enable important flag",
-			config: Configuration{
+			config: adguard.Configuration{
 				SetImportantFlag: true,
 			},
 			expectedFlags: ",important",
@@ -48,7 +50,7 @@ func TestConfiguration_Redaction(t *testing.T) {
 		User:   url.UserPassword("user", "urlpass"),
 		Host:   "adguard.example.com",
 	}
-	cfg := Configuration{
+	cfg := adguard.Configuration{
 		URL:              u.String(),
 		User:             "admin",
 		Password:         "example-pass-value",
@@ -66,18 +68,18 @@ func TestConfiguration_Redaction(t *testing.T) {
 	assert.NotContains(t, string(raw), "example-pass-value")
 	assert.NotContains(t, string(raw), "urlpass")
 
-	malformed := Configuration{URL: "https://user:secret@host:badport"}
+	malformed := adguard.Configuration{URL: "https://user:secret@host:badport"}
 	assert.NotContains(t, malformed.String(), "secret")
 	assert.Contains(t, malformed.String(), "[REDACTED]")
 
-	schemeless := Configuration{URL: "admin:" + "s3cret@adguard:3000"}
+	schemeless := adguard.Configuration{URL: "admin:" + "s3cret@adguard:3000"}
 	assert.NotContains(t, schemeless.String(), "s3cret")
 	assert.Contains(t, schemeless.String(), "[REDACTED]")
 	schemelessJSON, err := json.Marshal(schemeless)
 	require.NoError(t, err)
 	assert.NotContains(t, string(schemelessJSON), "s3cret")
 
-	queryToken := Configuration{URL: "https://adguard.example.com/?token=" + "s3cret"}
+	queryToken := adguard.Configuration{URL: "https://adguard.example.com/?token=" + "s3cret"}
 	assert.NotContains(t, queryToken.String(), "s3cret")
 	assert.Contains(t, queryToken.String(), "[REDACTED]")
 	queryJSON, err := json.Marshal(queryToken)

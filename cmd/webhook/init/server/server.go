@@ -57,7 +57,7 @@ func InitHealthz(config configuration.Config, p *webhook.Webhook) (*http.Server,
 }
 
 func startHTTPServer(name, addr string, handler http.Handler, readTimeout, writeTimeout time.Duration) (*http.Server, <-chan error, error) {
-	ln, err := net.Listen("tcp", addr)
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", addr)
 	if err != nil {
 		return nil, nil, fmt.Errorf("binding %s on %q: %w", name, addr, err)
 	}
