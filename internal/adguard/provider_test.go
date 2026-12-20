@@ -1473,20 +1473,34 @@ func TestApplyChanges(t *testing.T) {
 			filteringRules: getFilteringRules{
 				UserRules: []string{
 					"|app.domain.com^$dnsrewrite=NOERROR;A;1.1.1.1",
+					"|empty.domain.com^$dnsrewrite=NOERROR;A;2.2.2.2",
 					"|other.domain.com^$dnsrewrite=NOERROR;A;3.3.3.3",
 				},
 			},
 			exactOrder: true,
 			rules: []string{
 				"|app.domain.com^$dnsrewrite=NOERROR;A;1.1.1.1",
+				"|empty.domain.com^$dnsrewrite=NOERROR;A;2.2.2.2",
 				"|other.domain.com^$dnsrewrite=NOERROR;A;4.4.4.4",
 			},
 			changes: &plan.Changes{
+				Create: []*endpoint.Endpoint{
+					{
+						DNSName:    "nocreate.domain.com",
+						RecordType: endpoint.RecordTypeA,
+						Targets:    []string{},
+					},
+				},
 				UpdateOld: []*endpoint.Endpoint{
 					{
 						DNSName:    "app.domain.com",
 						RecordType: endpoint.RecordTypeA,
 						Targets:    []string{"1.1.1.1"},
+					},
+					{
+						DNSName:    "empty.domain.com",
+						RecordType: endpoint.RecordTypeA,
+						Targets:    []string{"2.2.2.2"},
 					},
 					{
 						DNSName:    "other.domain.com",
@@ -1499,6 +1513,11 @@ func TestApplyChanges(t *testing.T) {
 						DNSName:    "app.domain.com",
 						RecordType: endpoint.RecordTypeA,
 						Targets:    []string{"1.1.1.1,badfilter"},
+					},
+					{
+						DNSName:    "empty.domain.com",
+						RecordType: endpoint.RecordTypeA,
+						Targets:    []string{},
 					},
 					{
 						DNSName:    "other.domain.com",

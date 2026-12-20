@@ -440,6 +440,9 @@ func validateEndpoint(e *endpoint.Endpoint) error {
 	if err := validateDNSName(e.DNSName, true, e.RecordType == endpoint.RecordTypeTXT); err != nil {
 		return err
 	}
+	if len(e.Targets) == 0 {
+		return fmt.Errorf("empty targets for %q (%s)", e.DNSName, e.RecordType)
+	}
 	for _, t := range e.Targets {
 		if err := validateTarget(e.RecordType, t, true); err != nil {
 			return err
