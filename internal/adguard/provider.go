@@ -21,7 +21,7 @@ import (
 	"sigs.k8s.io/external-dns/provider"
 )
 
-// Provider interface for interfacing with Adguard
+// Provider extends the ExternalDNS provider interface with a health check.
 type Provider interface {
 	provider.Provider
 	Health(ctx context.Context) bool
@@ -42,10 +42,11 @@ const (
 	healthCacheTTL    = 2 * time.Second
 )
 
-// Provider type for interfacing with Adguard
+// AGProvider implements Provider against an AdGuard Home instance.
 type AGProvider struct {
 	provider.BaseProvider
 
+	// Configuration holds the normalized AdGuard Home provider configuration.
 	Configuration *Configuration
 
 	mu              sync.RWMutex

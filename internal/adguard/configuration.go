@@ -14,13 +14,18 @@ const (
 	schemeHTTPS   = "https"
 )
 
-// Configuration holds configuration from environmental variables
+// Configuration holds AdGuard Home provider settings from environment variables.
 type Configuration struct {
-	URL              string `env:"ADGUARD_URL,notEmpty" json:"URL"`
-	User             string `env:"ADGUARD_USER" json:"User"`
-	Password         string `env:"ADGUARD_PASSWORD" json:"-"`
-	DryRun           bool   `env:"DRY_RUN" envDefault:"false" json:"DryRun"`
-	SetImportantFlag bool   `env:"ADGUARD_SET_IMPORTANT_FLAG" envDefault:"true" json:"SetImportantFlag"`
+	// URL is the base URL of the AdGuard Home instance.
+	URL string `env:"ADGUARD_URL,notEmpty" json:"URL"`
+	// User is the username for AdGuard Home HTTP basic authentication.
+	User string `env:"ADGUARD_USER" json:"User"`
+	// Password is the password for AdGuard Home HTTP basic authentication.
+	Password string `env:"ADGUARD_PASSWORD" json:"-"`
+	// DryRun disables mutating AdGuard Home API calls when true. Defaults to false.
+	DryRun bool `env:"DRY_RUN" envDefault:"false" json:"DryRun"`
+	// SetImportantFlag appends the important modifier to managed rewrite rules when true. Defaults to true.
+	SetImportantFlag bool `env:"ADGUARD_SET_IMPORTANT_FLAG" envDefault:"true" json:"SetImportantFlag"`
 	// Timeout is the HTTP client timeout for AdGuard Home requests. Defaults to 15s.
 	Timeout time.Duration `env:"ADGUARD_TIMEOUT" envDefault:"15s" json:"Timeout"`
 }
@@ -61,7 +66,7 @@ func (c Configuration) MarshalJSON() ([]byte, error) {
 	return json.Marshal(sanitized)
 }
 
-// DNSEntryFlags returns additional flags set for DNS entries
+// DNSEntryFlags returns additional modifiers appended to managed DNS rewrite rules.
 func (c Configuration) DNSEntryFlags() string {
 	flags := ""
 	if c.SetImportantFlag {

@@ -26,12 +26,13 @@ const (
 	maxRequestBodyBytes      = 16 << 20
 )
 
-// Webhook for external dns provider
+// Webhook serves the ExternalDNS HTTP webhook endpoints.
 type Webhook struct {
 	provider adguard.Provider
 }
 
-// New creates a new instance of the Webhook
+// New creates a new Webhook backed by the given provider.
+// provider: AdGuard Home DNS provider implementation.
 func New(provider adguard.Provider) *Webhook {
 	p := Webhook{provider: provider}
 	return &p

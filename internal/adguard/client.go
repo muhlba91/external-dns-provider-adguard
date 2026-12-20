@@ -20,7 +20,7 @@ const (
 	maxErrorBodyBytes    = 1024
 )
 
-// Client interface for interacting with Adguard
+// Client defines the AdGuard Home HTTP API operations used by the provider.
 // See the OpenAPI spec: https://raw.githubusercontent.com/AdguardTeam/AdGuardHome/master/openapi/openapi.yaml
 type Client interface {
 	GetFilteringRules(ctx context.Context) ([]string, error)
