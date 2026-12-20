@@ -22,6 +22,7 @@ type testCase struct {
 	filteringRules getFilteringRules
 	hasError       bool
 	requestError   error
+	setError       error
 	endpoints      []*endpoint.Endpoint
 	changes        *plan.Changes
 	rules          []string
@@ -737,9 +738,14 @@ func TestApplyChanges(t *testing.T) {
 			},
 		},
 		{
-			name:         "valid update",
+			name:         "valid update replaces existing target",
 			hasError:     false,
 			domainFilter: endpoint.DomainFilter{},
+			filteringRules: getFilteringRules{
+				UserRules: []string{
+					"|domain.com^$dnsrewrite=NOERROR;A;2.2.2.2",
+				},
+			},
 			rules: []string{
 				"|domain.com^$dnsrewrite=NOERROR;A;1.1.1.1",
 			},
@@ -1265,6 +1271,27 @@ func TestApplyChanges(t *testing.T) {
 			},
 		},
 		{
+			name:         "set filtering rules error",
+			hasError:     true,
+			domainFilter: endpoint.DomainFilter{},
+			filteringRules: getFilteringRules{
+				UserRules: []string{},
+			},
+			rules: []string{
+				"|domain.com^$dnsrewrite=NOERROR;A;1.1.1.1",
+			},
+			changes: &plan.Changes{
+				Create: []*endpoint.Endpoint{
+					{
+						DNSName:    "domain.com",
+						RecordType: endpoint.RecordTypeA,
+						Targets:    []string{"1.1.1.1"},
+					},
+				},
+			},
+			setError: fmt.Errorf("set failed"),
+		},
+		{
 			name:         "request error",
 			hasError:     true,
 			domainFilter: endpoint.DomainFilter{},
@@ -1495,8 +1522,10 @@ func TestApplyChanges(t *testing.T) {
 			} else if !tc.hasError {
 				require.True(t, mockHTTPClient.getCalled)
 				require.True(t, mockHTTPClient.setCalled)
-			} else {
+			} else if tc.setError == nil {
 				require.False(t, mockHTTPClient.setCalled)
+			} else {
+				require.True(t, mockHTTPClient.setCalled)
 			}
 		})
 	}
@@ -1521,7 +1550,7 @@ func (d *MockHTTPClient) SetFilteringRules(_ context.Context, rules []string) er
 	} else {
 		require.ElementsMatch(d.t, d.testCase.rules, rules)
 	}
-	return nil
+	return d.testCase.setError
 }
 
 func (d *MockHTTPClient) Status(_ context.Context) (bool, error) {

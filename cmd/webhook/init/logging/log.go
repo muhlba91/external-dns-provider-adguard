@@ -2,10 +2,12 @@ package logging
 
 import (
 	"os"
+	"strings"
 
 	log "github.com/sirupsen/logrus"
 )
 
+// Init configures logrus level and formatter from environment variables.
 func Init() {
 	setLogLevel()
 	setLogFormat()
@@ -13,7 +15,7 @@ func Init() {
 
 func setLogFormat() {
 	format := os.Getenv("LOG_FORMAT")
-	if format == "test" {
+	if strings.EqualFold(format, "text") {
 		log.SetFormatter(&log.TextFormatter{})
 	} else {
 		log.SetFormatter(&log.JSONFormatter{})
@@ -22,16 +24,16 @@ func setLogFormat() {
 
 func setLogLevel() {
 	level := os.Getenv("LOG_LEVEL")
-	switch level {
-	case "debug":
-		log.SetLevel(log.DebugLevel)
-	case "info":
+	if level == "" {
 		log.SetLevel(log.InfoLevel)
-	case "warn":
-		log.SetLevel(log.WarnLevel)
-	case "error":
-		log.SetLevel(log.ErrorLevel)
-	default:
-		log.SetLevel(log.InfoLevel)
+		return
 	}
+
+	parsed, err := log.ParseLevel(strings.ToLower(level))
+	if err != nil {
+		log.SetLevel(log.InfoLevel)
+		log.WithField("level", level).Warn("invalid log level, defaulting to info")
+		return
+	}
+	log.SetLevel(parsed)
 }

@@ -4,27 +4,33 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+	log "github.com/sirupsen/logrus"
+
 	"github.com/muhlba91/external-dns-provider-adguard/cmd/webhook/init/configuration"
 	"github.com/muhlba91/external-dns-provider-adguard/pkg/webhook"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
-
-	log "github.com/sirupsen/logrus"
 )
 
-// Init server initialization function
-// The server will respond to the following endpoints:
-// - / (GET): initialization, negotiates headers and returns the domain filter
-// - /records (GET): returns the current records
-// - /records (POST): applies the changes
-// - /adjustendpoints (POST): executes the AdjustEndpoints method
-func Init(config configuration.Config, p *webhook.Webhook) *http.Server {
+const (
+	defaultReadHeaderTimeout = 5 * time.Second
+	defaultIdleTimeout       = 60 * time.Second
+	shutdownTimeout          = 30 * time.Second
+)
+
+// Init starts the ExternalDNS webhook HTTP server.
+// config: Webhook server configuration.
+// p: Webhook HTTP handler instance.
+func Init(config configuration.Config, p *webhook.Webhook) (*http.Server, <-chan error, error) {
 	r := chi.NewRouter()
 
 	r.Get("/", p.Negotiate)
@@ -32,58 +38,95 @@ func Init(config configuration.Config, p *webhook.Webhook) *http.Server {
 	r.Post("/records", p.ApplyChanges)
 	r.Post("/adjustendpoints", p.AdjustEndpoints)
 
-	srv := createHTTPServer(fmt.Sprintf("%s:%d", config.ServerHost, config.ServerPort), r, config.ServerReadTimeout, config.ServerWriteTimeout)
-	go func() {
-		log.Infof("starting server on addr: '%s' ", srv.Addr)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Errorf("can't serve on addr: '%s', error: %v", srv.Addr, err)
-		}
-	}()
-	return srv
+	addr := net.JoinHostPort(config.ServerHost, strconv.Itoa(config.ServerPort))
+	return startHTTPServer("server", addr, r, config.ServerReadTimeout, config.ServerWriteTimeout)
 }
 
-// Init server initialization function
-// The server will respond to the following endpoints:
-// - /healthz (GET): health check endpoint
-// - /metrics (GET): health metrics
-func InitHealthz(config configuration.Config, p *webhook.Webhook) *http.Server {
+// InitHealthz starts the health and metrics HTTP server.
+// config: Webhook server configuration.
+// p: Webhook HTTP handler instance.
+func InitHealthz(config configuration.Config, p *webhook.Webhook) (*http.Server, <-chan error, error) {
 	r := chi.NewRouter()
 
 	r.Get("/healthz", p.Health)
 	r.Get("/metrics", promhttp.Handler().ServeHTTP)
 
-	srv := createHTTPServer(fmt.Sprintf("%s:%d", config.HealthzHost, config.HealthzPort), r, config.ServerReadTimeout, config.ServerWriteTimeout)
-	go func() {
-		log.Infof("starting healthz on addr: '%s' ", srv.Addr)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Errorf("can't serve healthz on addr: '%s', error: %v", srv.Addr, err)
-		}
-	}()
-	return srv
+	addr := net.JoinHostPort(config.HealthzHost, strconv.Itoa(config.HealthzPort))
+	return startHTTPServer("healthz", addr, r, config.ServerReadTimeout, config.ServerWriteTimeout)
 }
 
-func createHTTPServer(addr string, hand http.Handler, readTimeout, writeTimeout time.Duration) *http.Server {
+func startHTTPServer(name, addr string, handler http.Handler, readTimeout, writeTimeout time.Duration) (*http.Server, <-chan error, error) {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, nil, fmt.Errorf("binding %s on %q: %w", name, addr, err)
+	}
+
+	srv := createHTTPServer(ln.Addr().String(), handler, readTimeout, writeTimeout)
+	errCh := make(chan error, 1)
+
+	go func() {
+		log.Infof("starting %s on addr: '%s'", name, srv.Addr)
+		if serveErr := srv.Serve(ln); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			log.Errorf("can't serve %s on addr: '%s', error: %v", name, srv.Addr, serveErr)
+			errCh <- fmt.Errorf("serving %s on %q: %w", name, srv.Addr, serveErr)
+		}
+		close(errCh)
+	}()
+
+	return srv, errCh, nil
+}
+
+func createHTTPServer(addr string, handler http.Handler, readTimeout, writeTimeout time.Duration) *http.Server {
 	return &http.Server{
-		ReadTimeout:  readTimeout,
-		WriteTimeout: writeTimeout,
-		Addr:         addr,
-		Handler:      hand,
+		ReadTimeout:       readTimeout,
+		WriteTimeout:      writeTimeout,
+		ReadHeaderTimeout: defaultReadHeaderTimeout,
+		IdleTimeout:       defaultIdleTimeout,
+		Addr:              addr,
+		Handler:           handler,
 	}
 }
 
-// ShutdownGracefully gracefully shutdown the http server
-func ShutdownGracefully(srv *http.Server, healthz *http.Server) {
+// ShutdownGracefully waits for a termination signal or unexpected server error and shuts down both servers.
+// srv: The webhook HTTP server.
+// healthz: The healthz/metrics HTTP server.
+// srvErr: Error channel from the webhook server.
+// healthzErr: Error channel from the healthz server.
+func ShutdownGracefully(srv *http.Server, healthz *http.Server, srvErr <-chan error, healthzErr <-chan error) error {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT)
-	sig := <-sigCh
+	defer signal.Stop(sigCh)
 
-	log.Infof("shutting down server due to received signal: %v", sig)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	if err := srv.Shutdown(ctx); err != nil {
-		log.Errorf("error shutting down server: %v", err)
+	var exitErr error
+	select {
+	case sig := <-sigCh:
+		log.Infof("shutting down server due to received signal: %v", sig)
+	case err := <-srvErr:
+		exitErr = err
+	case err := <-healthzErr:
+		exitErr = err
 	}
-	if err := healthz.Shutdown(ctx); err != nil {
-		log.Errorf("error shutting down healthz: %v", err)
+
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	shutdown := func(name string, s *http.Server) {
+		if s == nil {
+			return
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := s.Shutdown(ctx); err != nil {
+				log.Errorf("error shutting down %s: %v", name, err)
+			}
+		}()
 	}
-	cancel()
+
+	shutdown("healthz", healthz)
+	shutdown("server", srv)
+	wg.Wait()
+
+	return exitErr
 }

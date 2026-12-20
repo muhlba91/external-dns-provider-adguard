@@ -34,7 +34,16 @@ func main() {
 	}
 
 	hook := webhook.New(provider)
-	srv := server.Init(config, hook)
-	healthz := server.InitHealthz(config, hook)
-	server.ShutdownGracefully(srv, healthz)
+	srv, srvErr, err := server.Init(config, hook)
+	if err != nil {
+		log.Fatalf("failed to start webhook server: %v", err)
+	}
+	healthz, healthzErr, err := server.InitHealthz(config, hook)
+	if err != nil {
+		_ = srv.Close()
+		log.Fatalf("failed to start healthz server: %v", err)
+	}
+	if err := server.ShutdownGracefully(srv, healthz, srvErr, healthzErr); err != nil {
+		log.Fatalf("server exited with error: %v", err)
+	}
 }
