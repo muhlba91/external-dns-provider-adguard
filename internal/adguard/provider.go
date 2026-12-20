@@ -316,7 +316,11 @@ func removeEndpointList(
 		}
 		key := endpointKey(ep)
 		if _, skip := skipKeys[key]; skip {
-			log.Warnf("keeping existing rule for %s %s because replacement endpoint is invalid", ep.DNSName, ep.RecordType)
+			log.Warnf(
+				"keeping existing rule for %s %s because replacement endpoint is invalid",
+				ep.DNSName,
+				ep.RecordType,
+			)
 			continue
 		}
 		removeEndpointTargets(managed, key, ep)

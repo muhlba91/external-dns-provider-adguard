@@ -28,13 +28,19 @@ func TestNegotiate(t *testing.T) {
 			expectedJSON: `{}`,
 		},
 		{
-			name:         "include and exclude domain filter",
-			domainFilter: endpoint.NewDomainFilterWithExclusions([]string{"cluster1.domain.com"}, []string{"blocked.cluster1.domain.com"}),
+			name: "include and exclude domain filter",
+			domainFilter: endpoint.NewDomainFilterWithExclusions(
+				[]string{"cluster1.domain.com"},
+				[]string{"blocked.cluster1.domain.com"},
+			),
 			expectedJSON: `{"include":["cluster1.domain.com"],"exclude":["blocked.cluster1.domain.com"]}`,
 		},
 		{
-			name:         "regex domain filter",
-			domainFilter: endpoint.NewRegexDomainFilter(regexp.MustCompile(`\.cluster1\.domain\.com$`), regexp.MustCompile(`^internal\.`)),
+			name: "regex domain filter",
+			domainFilter: endpoint.NewRegexDomainFilter(
+				regexp.MustCompile(`\.cluster1\.domain\.com$`),
+				regexp.MustCompile(`^internal\.`),
+			),
 			expectedJSON: `{"regexInclude":"\\.cluster1\\.domain\\.com$","regexExclude":"^internal\\."}`,
 		},
 	}

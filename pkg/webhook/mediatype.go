@@ -36,5 +36,8 @@ func checkAndGetMediaTypeHeaderValue(value string) (string, error) {
 	for _, v := range versions {
 		supported = append(supported, string(mediaTypeVersion(v)))
 	}
-	return "", fmt.Errorf("unsupported media type version; supported media types are: '%s'", strings.Join(supported, ", "))
+	return "", fmt.Errorf(
+		"unsupported media type version; supported media types are: '%s'",
+		strings.Join(supported, ", "),
+	)
 }

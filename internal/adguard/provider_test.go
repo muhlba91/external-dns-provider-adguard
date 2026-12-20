@@ -195,8 +195,11 @@ func TestGetDomainFilter(t *testing.T) {
 			},
 		},
 		{
-			name:         "include and exclude domain filter",
-			domainFilter: endpoint.NewDomainFilterWithExclusions([]string{"cluster1.domain.com"}, []string{"blocked.cluster1.domain.com"}),
+			name: "include and exclude domain filter",
+			domainFilter: endpoint.NewDomainFilterWithExclusions(
+				[]string{"cluster1.domain.com"},
+				[]string{"blocked.cluster1.domain.com"},
+			),
 			expectedJSON: `{"include":["cluster1.domain.com"],"exclude":["blocked.cluster1.domain.com"]}`,
 			matches: map[string]bool{
 				"app.cluster1.domain.com":     true,
@@ -205,8 +208,11 @@ func TestGetDomainFilter(t *testing.T) {
 			},
 		},
 		{
-			name:         "regex domain filter",
-			domainFilter: endpoint.NewRegexDomainFilter(regexp.MustCompile(`\.cluster1\.domain\.com$`), regexp.MustCompile(`^internal\.`)),
+			name: "regex domain filter",
+			domainFilter: endpoint.NewRegexDomainFilter(
+				regexp.MustCompile(`\.cluster1\.domain\.com$`),
+				regexp.MustCompile(`^internal\.`),
+			),
 			expectedJSON: `{"regexInclude":"\\.cluster1\\.domain\\.com$","regexExclude":"^internal\\."}`,
 			matches: map[string]bool{
 				"app.cluster1.domain.com":      true,
@@ -321,54 +327,102 @@ func TestDeserializeToEndpoint(t *testing.T) {
 		expectedErr bool
 	}{
 		{
-			name:     "A record",
-			text:     "|domain.com^$dnsrewrite=NOERROR;A;1.1.1.1",
-			endpoint: &endpoint.Endpoint{DNSName: "domain.com", RecordType: endpoint.RecordTypeA, Targets: []string{"1.1.1.1"}},
+			name: "A record",
+			text: "|domain.com^$dnsrewrite=NOERROR;A;1.1.1.1",
+			endpoint: &endpoint.Endpoint{
+				DNSName:    "domain.com",
+				RecordType: endpoint.RecordTypeA,
+				Targets:    []string{"1.1.1.1"},
+			},
 		},
 		{
-			name:     "A record with flags",
-			text:     "|domain.com^$dnsrewrite=NOERROR;A;1.1.1.1,important",
-			endpoint: &endpoint.Endpoint{DNSName: "domain.com", RecordType: endpoint.RecordTypeA, Targets: []string{"1.1.1.1"}},
+			name: "A record with flags",
+			text: "|domain.com^$dnsrewrite=NOERROR;A;1.1.1.1,important",
+			endpoint: &endpoint.Endpoint{
+				DNSName:    "domain.com",
+				RecordType: endpoint.RecordTypeA,
+				Targets:    []string{"1.1.1.1"},
+			},
 		},
 		{
-			name:     "AAAA record",
-			text:     "|domain.com^$dnsrewrite=NOERROR;AAAA;1111:1111::1",
-			endpoint: &endpoint.Endpoint{DNSName: "domain.com", RecordType: endpoint.RecordTypeAAAA, Targets: []string{"1111:1111::1"}},
+			name: "AAAA record",
+			text: "|domain.com^$dnsrewrite=NOERROR;AAAA;1111:1111::1",
+			endpoint: &endpoint.Endpoint{
+				DNSName:    "domain.com",
+				RecordType: endpoint.RecordTypeAAAA,
+				Targets:    []string{"1111:1111::1"},
+			},
 		},
 		{
-			name:     "TXT record",
-			text:     "|domain.com^$dnsrewrite=NOERROR;TXT;external-dns-txt",
-			endpoint: &endpoint.Endpoint{DNSName: "domain.com", RecordType: endpoint.RecordTypeTXT, Targets: []string{"external-dns-txt"}},
+			name: "TXT record",
+			text: "|domain.com^$dnsrewrite=NOERROR;TXT;external-dns-txt",
+			endpoint: &endpoint.Endpoint{
+				DNSName:    "domain.com",
+				RecordType: endpoint.RecordTypeTXT,
+				Targets:    []string{"external-dns-txt"},
+			},
 		},
 		{
-			name:     "TXT owner record",
-			text:     "|whoami.local^$dnsrewrite=NOERROR;TXT;heritage=external-dns,external-dns/owner=default,external-dns/resource=httproute/default/whoami-http-route,important",
-			endpoint: &endpoint.Endpoint{DNSName: "whoami.local", RecordType: endpoint.RecordTypeTXT, Targets: []string{"heritage=external-dns,external-dns/owner=default,external-dns/resource=httproute/default/whoami-http-route"}},
+			name: "TXT owner record",
+			text: "|whoami.local^$dnsrewrite=NOERROR;TXT;heritage=external-dns,external-dns/owner=default,external-dns/resource=httproute/default/whoami-http-route,important",
+			endpoint: &endpoint.Endpoint{
+				DNSName:    "whoami.local",
+				RecordType: endpoint.RecordTypeTXT,
+				Targets: []string{
+					"heritage=external-dns,external-dns/owner=default,external-dns/resource=httproute/default/whoami-http-route",
+				},
+			},
 		},
 		{
-			name:     "TXT owner record without important flag",
-			text:     "|whoami.local^$dnsrewrite=NOERROR;TXT;heritage=external-dns,external-dns/owner=default,external-dns/resource=httproute/default/whoami-http-route",
-			endpoint: &endpoint.Endpoint{DNSName: "whoami.local", RecordType: endpoint.RecordTypeTXT, Targets: []string{"heritage=external-dns,external-dns/owner=default,external-dns/resource=httproute/default/whoami-http-route"}},
+			name: "TXT owner record without important flag",
+			text: "|whoami.local^$dnsrewrite=NOERROR;TXT;heritage=external-dns,external-dns/owner=default,external-dns/resource=httproute/default/whoami-http-route",
+			endpoint: &endpoint.Endpoint{
+				DNSName:    "whoami.local",
+				RecordType: endpoint.RecordTypeTXT,
+				Targets: []string{
+					"heritage=external-dns,external-dns/owner=default,external-dns/resource=httproute/default/whoami-http-route",
+				},
+			},
 		},
 		{
-			name:     "quoted TXT owner record with important flag",
-			text:     "|whoami.local^$dnsrewrite=NOERROR;TXT;\"heritage=external-dns,external-dns/owner=cluster1,external-dns/resource=ingress/default/app\",important",
-			endpoint: &endpoint.Endpoint{DNSName: "whoami.local", RecordType: endpoint.RecordTypeTXT, Targets: []string{"\"heritage=external-dns,external-dns/owner=cluster1,external-dns/resource=ingress/default/app\""}},
+			name: "quoted TXT owner record with important flag",
+			text: "|whoami.local^$dnsrewrite=NOERROR;TXT;\"heritage=external-dns,external-dns/owner=cluster1,external-dns/resource=ingress/default/app\",important",
+			endpoint: &endpoint.Endpoint{
+				DNSName:    "whoami.local",
+				RecordType: endpoint.RecordTypeTXT,
+				Targets: []string{
+					"\"heritage=external-dns,external-dns/owner=cluster1,external-dns/resource=ingress/default/app\"",
+				},
+			},
 		},
 		{
-			name:     "quoted TXT owner record without important flag",
-			text:     "|whoami.local^$dnsrewrite=NOERROR;TXT;\"heritage=external-dns,external-dns/owner=cluster1,external-dns/resource=ingress/default/app\"",
-			endpoint: &endpoint.Endpoint{DNSName: "whoami.local", RecordType: endpoint.RecordTypeTXT, Targets: []string{"\"heritage=external-dns,external-dns/owner=cluster1,external-dns/resource=ingress/default/app\""}},
+			name: "quoted TXT owner record without important flag",
+			text: "|whoami.local^$dnsrewrite=NOERROR;TXT;\"heritage=external-dns,external-dns/owner=cluster1,external-dns/resource=ingress/default/app\"",
+			endpoint: &endpoint.Endpoint{
+				DNSName:    "whoami.local",
+				RecordType: endpoint.RecordTypeTXT,
+				Targets: []string{
+					"\"heritage=external-dns,external-dns/owner=cluster1,external-dns/resource=ingress/default/app\"",
+				},
+			},
 		},
 		{
-			name:     "long TXT record",
-			text:     "|domain.com^$dnsrewrite=NOERROR;TXT;\"external-dns-txt; d=abc; v=...\"",
-			endpoint: &endpoint.Endpoint{DNSName: "domain.com", RecordType: endpoint.RecordTypeTXT, Targets: []string{"\"external-dns-txt; d=abc; v=...\""}},
+			name: "long TXT record",
+			text: "|domain.com^$dnsrewrite=NOERROR;TXT;\"external-dns-txt; d=abc; v=...\"",
+			endpoint: &endpoint.Endpoint{
+				DNSName:    "domain.com",
+				RecordType: endpoint.RecordTypeTXT,
+				Targets:    []string{"\"external-dns-txt; d=abc; v=...\""},
+			},
 		},
 		{
-			name:     "CNAME record",
-			text:     "|domain.com^$dnsrewrite=NOERROR;CNAME;other.org",
-			endpoint: &endpoint.Endpoint{DNSName: "domain.com", RecordType: endpoint.RecordTypeCNAME, Targets: []string{"other.org"}},
+			name: "CNAME record",
+			text: "|domain.com^$dnsrewrite=NOERROR;CNAME;other.org",
+			endpoint: &endpoint.Endpoint{
+				DNSName:    "domain.com",
+				RecordType: endpoint.RecordTypeCNAME,
+				Targets:    []string{"other.org"},
+			},
 		},
 		{
 			name:        "invalid A record",
@@ -471,24 +525,46 @@ func TestDeserializeToEndpoint(t *testing.T) {
 			expectedErr: true,
 		},
 		{
-			name:     "escaped TXT owner record with commas and dollar",
-			text:     `|whoami.local^$dnsrewrite=NOERROR;TXT;"heritage=external-dns\,external-dns/owner=c1\,cost=\$5",important`,
-			endpoint: &endpoint.Endpoint{DNSName: "whoami.local", RecordType: endpoint.RecordTypeTXT, Targets: []string{`"heritage=external-dns,external-dns/owner=c1,cost=$5"`}},
+			name: "escaped TXT owner record with commas and dollar",
+			text: `|whoami.local^$dnsrewrite=NOERROR;TXT;"heritage=external-dns\,external-dns/owner=c1\,cost=\$5",important`,
+			endpoint: &endpoint.Endpoint{
+				DNSName:    "whoami.local",
+				RecordType: endpoint.RecordTypeTXT,
+				Targets:    []string{`"heritage=external-dns,external-dns/owner=c1,cost=$5"`},
+			},
 		},
 		{
-			name:     "escaped unquoted DMARC TXT record",
-			text:     `|domain.com^$dnsrewrite=NOERROR;TXT;v=DMARC1; p=none; rua=mailto:a@example.com\,mailto:b@example.com,important`,
-			endpoint: &endpoint.Endpoint{DNSName: "domain.com", RecordType: endpoint.RecordTypeTXT, Targets: []string{"v=DMARC1; p=none; rua=mailto:a@example.com,mailto:b@example.com"}},
+			name: "escaped unquoted DMARC TXT record",
+			text: `|domain.com^$dnsrewrite=NOERROR;TXT;v=DMARC1; p=none; rua=mailto:a@example.com\,mailto:b@example.com,important`,
+			endpoint: &endpoint.Endpoint{
+				DNSName:    "domain.com",
+				RecordType: endpoint.RecordTypeTXT,
+				Targets:    []string{"v=DMARC1; p=none; rua=mailto:a@example.com,mailto:b@example.com"},
+			},
 		},
 		{
-			name:     "wildcard default TXT ownership name",
-			text:     fmt.Sprintf(`|%s^$dnsrewrite=NOERROR;TXT;"heritage=external-dns\,external-dns/owner=default",important`, mapper.NewAffixNameMapper("", "", "").ToTXTName("*.domain.com", "A")),
-			endpoint: &endpoint.Endpoint{DNSName: "a-*.domain.com", RecordType: endpoint.RecordTypeTXT, Targets: []string{`"heritage=external-dns,external-dns/owner=default"`}},
+			name: "wildcard default TXT ownership name",
+			text: fmt.Sprintf(
+				`|%s^$dnsrewrite=NOERROR;TXT;"heritage=external-dns\,external-dns/owner=default",important`,
+				mapper.NewAffixNameMapper("", "", "").ToTXTName("*.domain.com", "A"),
+			),
+			endpoint: &endpoint.Endpoint{
+				DNSName:    "a-*.domain.com",
+				RecordType: endpoint.RecordTypeTXT,
+				Targets:    []string{`"heritage=external-dns,external-dns/owner=default"`},
+			},
 		},
 		{
-			name:     "wildcard dotted-prefix TXT ownership name",
-			text:     fmt.Sprintf(`|%s^$dnsrewrite=NOERROR;TXT;"heritage=external-dns\,external-dns/owner=default",important`, mapper.NewAffixNameMapper("%{record_type}-own.", "", "").ToTXTName("*.domain.com", "A")),
-			endpoint: &endpoint.Endpoint{DNSName: "a-own.*.domain.com", RecordType: endpoint.RecordTypeTXT, Targets: []string{`"heritage=external-dns,external-dns/owner=default"`}},
+			name: "wildcard dotted-prefix TXT ownership name",
+			text: fmt.Sprintf(
+				`|%s^$dnsrewrite=NOERROR;TXT;"heritage=external-dns\,external-dns/owner=default",important`,
+				mapper.NewAffixNameMapper("%{record_type}-own.", "", "").ToTXTName("*.domain.com", "A"),
+			),
+			endpoint: &endpoint.Endpoint{
+				DNSName:    "a-own.*.domain.com",
+				RecordType: endpoint.RecordTypeTXT,
+				Targets:    []string{`"heritage=external-dns,external-dns/owner=default"`},
+			},
 		},
 		{
 			name:        "non-TXT record with wildcard in prefixed label rejected",
@@ -501,24 +577,40 @@ func TestDeserializeToEndpoint(t *testing.T) {
 			expectedErr: true,
 		},
 		{
-			name:     "wildcard A record",
-			text:     "|*.domain.com^$dnsrewrite=NOERROR;A;1.1.1.1",
-			endpoint: &endpoint.Endpoint{DNSName: "*.domain.com", RecordType: endpoint.RecordTypeA, Targets: []string{"1.1.1.1"}},
+			name: "wildcard A record",
+			text: "|*.domain.com^$dnsrewrite=NOERROR;A;1.1.1.1",
+			endpoint: &endpoint.Endpoint{
+				DNSName:    "*.domain.com",
+				RecordType: endpoint.RecordTypeA,
+				Targets:    []string{"1.1.1.1"},
+			},
 		},
 		{
-			name:     "SRV record",
-			text:     "|_sip._tcp.domain.com^$dnsrewrite=NOERROR;SRV;10 20 5060 sip.domain.com",
-			endpoint: &endpoint.Endpoint{DNSName: "_sip._tcp.domain.com", RecordType: endpoint.RecordTypeSRV, Targets: []string{"10 20 5060 sip.domain.com"}},
+			name: "SRV record",
+			text: "|_sip._tcp.domain.com^$dnsrewrite=NOERROR;SRV;10 20 5060 sip.domain.com",
+			endpoint: &endpoint.Endpoint{
+				DNSName:    "_sip._tcp.domain.com",
+				RecordType: endpoint.RecordTypeSRV,
+				Targets:    []string{"10 20 5060 sip.domain.com"},
+			},
 		},
 		{
-			name:     "MX record",
-			text:     "|domain.com^$dnsrewrite=NOERROR;MX;10 mail.domain.com.",
-			endpoint: &endpoint.Endpoint{DNSName: "domain.com", RecordType: endpoint.RecordTypeMX, Targets: []string{"10 mail.domain.com."}},
+			name: "MX record",
+			text: "|domain.com^$dnsrewrite=NOERROR;MX;10 mail.domain.com.",
+			endpoint: &endpoint.Endpoint{
+				DNSName:    "domain.com",
+				RecordType: endpoint.RecordTypeMX,
+				Targets:    []string{"10 mail.domain.com."},
+			},
 		},
 		{
-			name:     "null MX record",
-			text:     "|domain.com^$dnsrewrite=NOERROR;MX;0 .",
-			endpoint: &endpoint.Endpoint{DNSName: "domain.com", RecordType: endpoint.RecordTypeMX, Targets: []string{"0 ."}},
+			name: "null MX record",
+			text: "|domain.com^$dnsrewrite=NOERROR;MX;0 .",
+			endpoint: &endpoint.Endpoint{
+				DNSName:    "domain.com",
+				RecordType: endpoint.RecordTypeMX,
+				Targets:    []string{"0 ."},
+			},
 		},
 		{
 			name:        "non-zero null MX record rejected",
@@ -550,24 +642,40 @@ func TestSerializeToString(t *testing.T) {
 		flags    string
 	}{
 		{
-			name:     "A record",
-			text:     []string{"|domain.com^$dnsrewrite=NOERROR;A;1.1.1.1"},
-			endpoint: &endpoint.Endpoint{DNSName: "domain.com", RecordType: endpoint.RecordTypeA, Targets: []string{"1.1.1.1"}},
+			name: "A record",
+			text: []string{"|domain.com^$dnsrewrite=NOERROR;A;1.1.1.1"},
+			endpoint: &endpoint.Endpoint{
+				DNSName:    "domain.com",
+				RecordType: endpoint.RecordTypeA,
+				Targets:    []string{"1.1.1.1"},
+			},
 		},
 		{
-			name:     "AAAA record",
-			text:     []string{"|domain.com^$dnsrewrite=NOERROR;AAAA;1111:1111::1"},
-			endpoint: &endpoint.Endpoint{DNSName: "domain.com", RecordType: endpoint.RecordTypeAAAA, Targets: []string{"1111:1111::1"}},
+			name: "AAAA record",
+			text: []string{"|domain.com^$dnsrewrite=NOERROR;AAAA;1111:1111::1"},
+			endpoint: &endpoint.Endpoint{
+				DNSName:    "domain.com",
+				RecordType: endpoint.RecordTypeAAAA,
+				Targets:    []string{"1111:1111::1"},
+			},
 		},
 		{
-			name:     "TXT record",
-			text:     []string{"|domain.com^$dnsrewrite=NOERROR;TXT;external-dns-txt"},
-			endpoint: &endpoint.Endpoint{DNSName: "domain.com", RecordType: endpoint.RecordTypeTXT, Targets: []string{"external-dns-txt"}},
+			name: "TXT record",
+			text: []string{"|domain.com^$dnsrewrite=NOERROR;TXT;external-dns-txt"},
+			endpoint: &endpoint.Endpoint{
+				DNSName:    "domain.com",
+				RecordType: endpoint.RecordTypeTXT,
+				Targets:    []string{"external-dns-txt"},
+			},
 		},
 		{
-			name:     "CNAME record",
-			text:     []string{"|domain.com^$dnsrewrite=NOERROR;CNAME;other.org"},
-			endpoint: &endpoint.Endpoint{DNSName: "domain.com", RecordType: endpoint.RecordTypeCNAME, Targets: []string{"other.org"}},
+			name: "CNAME record",
+			text: []string{"|domain.com^$dnsrewrite=NOERROR;CNAME;other.org"},
+			endpoint: &endpoint.Endpoint{
+				DNSName:    "domain.com",
+				RecordType: endpoint.RecordTypeCNAME,
+				Targets:    []string{"other.org"},
+			},
 		},
 		{
 			name: "multiple records",
@@ -575,7 +683,11 @@ func TestSerializeToString(t *testing.T) {
 				"|domain.com^$dnsrewrite=NOERROR;A;1.1.1.1",
 				"|domain.com^$dnsrewrite=NOERROR;A;2.2.2.2",
 			},
-			endpoint: &endpoint.Endpoint{DNSName: "domain.com", RecordType: endpoint.RecordTypeA, Targets: []string{"1.1.1.1", "2.2.2.2"}},
+			endpoint: &endpoint.Endpoint{
+				DNSName:    "domain.com",
+				RecordType: endpoint.RecordTypeA,
+				Targets:    []string{"1.1.1.1", "2.2.2.2"},
+			},
 		},
 	}
 
@@ -1546,7 +1658,8 @@ func TestApplyChanges(t *testing.T) {
 						Targets:    []string{`"heritage=external-dns,external-dns/owner=default"`},
 					},
 					{
-						DNSName:    mapper.NewAffixNameMapper("%{record_type}-own.", "", "").ToTXTName("*.domain.com", "A"),
+						DNSName: mapper.NewAffixNameMapper("%{record_type}-own.", "", "").
+							ToTXTName("*.domain.com", "A"),
 						RecordType: endpoint.RecordTypeTXT,
 						Targets:    []string{`"heritage=external-dns,external-dns/owner=default"`},
 					},
@@ -1826,7 +1939,9 @@ func TestApplyChanges(t *testing.T) {
 					{
 						DNSName:    "c.domain.com",
 						RecordType: endpoint.RecordTypeTXT,
-						Targets:    []string{"\"heritage=external-dns,external-dns/owner=cluster1,external-dns/resource=ingress/default/c\""},
+						Targets: []string{
+							"\"heritage=external-dns,external-dns/owner=cluster1,external-dns/resource=ingress/default/c\"",
+						},
 					},
 					{
 						DNSName:    "a.domain.com",
@@ -1963,8 +2078,15 @@ func TestApplyChanges_ConcurrentAndNoSliceAliasing(t *testing.T) {
 		wg.Add(2)
 		go func(idx int) {
 			defer wg.Done()
-			ep := endpoint.NewEndpoint(fmt.Sprintf("w%d.domain.com", idx), endpoint.RecordTypeA, fmt.Sprintf("10.0.0.%d", idx+1))
-			if err := p.ApplyChanges(context.Background(), &plan.Changes{Create: []*endpoint.Endpoint{ep}}); err != nil {
+			ep := endpoint.NewEndpoint(
+				fmt.Sprintf("w%d.domain.com", idx),
+				endpoint.RecordTypeA,
+				fmt.Sprintf("10.0.0.%d", idx+1),
+			)
+			if err := p.ApplyChanges(
+				context.Background(),
+				&plan.Changes{Create: []*endpoint.Endpoint{ep}},
+			); err != nil {
 				errs <- err
 			}
 		}(i)
