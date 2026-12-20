@@ -4,7 +4,7 @@ disable = ["MD013", "MD057"]
 exclude = ["CHANGELOG.md", "LICENSE.md"]
 
 [MD024]
-# rule files repeat the labels Rule, Why, Good, Bad, Source and Check
+# allow duplicate subheadings under different parent sections
 siblings-only = true
 
 [MD033]

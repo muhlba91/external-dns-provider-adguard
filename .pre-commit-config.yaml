@@ -24,13 +24,6 @@ repos:
             "--allow-missing-credentials"
         ]
       - id: detect-private-key
-#      - id: no-commit-to-branch
-#        args: [
-#            "--branch",
-#            "main",
-#            "--branch",
-#            "next"
-#        ]
   - repo: https://github.com/gitleaks/gitleaks
     rev: v8.30.1
     hooks:
@@ -39,8 +32,8 @@ repos:
     hooks:
       - id: rumdl
         name: rumdl
-        entry: mise exec -- rumdl check
         language: system
+        entry: rumdl check
         types: [markdown]
         exclude: ^(CHANGELOG|LICENSE)\.md$
       - id: golangci-lint
