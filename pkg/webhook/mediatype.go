@@ -6,11 +6,11 @@ import (
 )
 
 const (
-	mediaTypeFormat        = "application/external.dns.webhook+json;"
-	supportedMediaVersions = "1"
+	mediaTypeFormat   = "application/external.dns.webhook+json;"
+	mediaTypeVersion1 = mediaType(mediaTypeFormat + "version=1")
 )
 
-var mediaTypeVersion1 = mediaTypeVersion("1")
+var supportedMediaVersions = []string{"1"}
 
 type mediaType string
 
@@ -23,19 +23,15 @@ func (m mediaType) Is(headerValue string) bool {
 }
 
 func checkAndGetMediaTypeHeaderValue(value string) (string, error) {
-	for _, v := range strings.Split(supportedMediaVersions, ",") {
+	for _, v := range supportedMediaVersions {
 		if mediaTypeVersion(v).Is(value) {
 			return v, nil
 		}
 	}
 
-	supportedMediaTypesString := ""
-	for i, v := range strings.Split(supportedMediaVersions, ",") {
-		sep := ""
-		if i < len(supportedMediaVersions)-1 {
-			sep = ", "
-		}
-		supportedMediaTypesString += string(mediaTypeVersion(v)) + sep
+	supported := make([]string, 0, len(supportedMediaVersions))
+	for _, v := range supportedMediaVersions {
+		supported = append(supported, string(mediaTypeVersion(v)))
 	}
-	return "", fmt.Errorf("unsupported media type version: '%s'. supported media types are: '%s'", value, supportedMediaTypesString)
+	return "", fmt.Errorf("unsupported media type version; supported media types are: '%s'", strings.Join(supported, ", "))
 }

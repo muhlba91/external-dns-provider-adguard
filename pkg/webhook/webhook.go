@@ -2,24 +2,28 @@ package webhook
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 
-	"github.com/muhlba91/external-dns-provider-adguard/internal/adguard"
 	log "github.com/sirupsen/logrus"
-
 	"sigs.k8s.io/external-dns/endpoint"
 	"sigs.k8s.io/external-dns/plan"
+
+	"github.com/muhlba91/external-dns-provider-adguard/internal/adguard"
 )
 
 const (
-	contentTypeHeader     = "Content-Type"
-	contentTypePlaintext  = "text/plain"
-	acceptHeader          = "Accept"
-	varyHeader            = "Vary"
-	logFieldRequestPath   = "requestPath"
-	logFieldRequestMethod = "requestMethod"
-	logFieldError         = "error"
+	contentTypeHeader        = "Content-Type"
+	contentTypePlaintext     = "text/plain; charset=utf-8"
+	contentTypeOptionsHeader = "X-Content-Type-Options"
+	contentTypeOptionsValue  = "nosniff"
+	acceptHeader             = "Accept"
+	varyHeader               = "Vary"
+	logFieldRequestPath      = "requestPath"
+	logFieldRequestMethod    = "requestMethod"
+	logFieldError            = "error"
+	maxRequestBodyBytes      = 16 << 20
 )
 
 // Webhook for external dns provider
@@ -31,6 +35,15 @@ type Webhook struct {
 func New(provider adguard.Provider) *Webhook {
 	p := Webhook{provider: provider}
 	return &p
+}
+
+func writePlainError(w http.ResponseWriter, r *http.Request, statusCode int, msg string) {
+	w.Header().Set(contentTypeHeader, contentTypePlaintext)
+	w.Header().Set(contentTypeOptionsHeader, contentTypeOptionsValue)
+	w.WriteHeader(statusCode)
+	if _, writeErr := fmt.Fprint(w, msg); writeErr != nil {
+		requestLog(r).WithField(logFieldError, writeErr).Error("error writing error message to response writer")
+	}
 }
 
 func (p *Webhook) contentTypeHeaderCheck(w http.ResponseWriter, r *http.Request) error {
@@ -50,27 +63,17 @@ func (p *Webhook) headerCheck(isContentType bool, w http.ResponseWriter, r *http
 	}
 
 	if len(header) == 0 {
-		w.Header().Set(contentTypeHeader, contentTypePlaintext)
-		w.WriteHeader(http.StatusNotAcceptable)
-
 		msg := "a content type"
 		if !isContentType {
 			msg = "an accept header"
 		}
 		err := fmt.Errorf("client must provide %s", msg)
-
-		_, writeErr := fmt.Fprint(w, err.Error())
-		if writeErr != nil {
-			requestLog(r).WithField(logFieldError, writeErr).Fatalf("error writing error message to response writer")
-		}
+		writePlainError(w, r, http.StatusNotAcceptable, err.Error())
 		return err
 	}
 
 	// as we support only one media type version, we can ignore the returned value
 	if _, err := checkAndGetMediaTypeHeaderValue(header); err != nil {
-		w.Header().Set(contentTypeHeader, contentTypePlaintext)
-		w.WriteHeader(http.StatusUnsupportedMediaType)
-
 		msg := "client must provide a valid versioned media type in the "
 		if isContentType {
 			msg += "content type"
@@ -78,13 +81,9 @@ func (p *Webhook) headerCheck(isContentType bool, w http.ResponseWriter, r *http
 			msg += "accept header"
 		}
 
-		err := fmt.Errorf(msg+": %s", err.Error())
-		//nolint:gosec // we are aware that this is not secure, but it's just a check for the header value
-		_, writeErr := fmt.Fprint(w, err.Error())
-		if writeErr != nil {
-			requestLog(r).WithField(logFieldError, writeErr).Fatalf("error writing error message to response writer")
-		}
-		return err
+		wrappedErr := fmt.Errorf("%s: %w", msg, err)
+		writePlainError(w, r, http.StatusUnsupportedMediaType, wrappedErr.Error())
+		return wrappedErr
 	}
 
 	return nil
@@ -116,14 +115,18 @@ func (p *Webhook) Records(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	requestLog(r).Debugf("returning records count: %d", len(records))
-	w.Header().Set(contentTypeHeader, string(mediaTypeVersion1))
-	w.Header().Set(varyHeader, contentTypeHeader)
-	err = json.NewEncoder(w).Encode(records)
+	out, err := json.Marshal(records)
 	if err != nil {
 		requestLog(r).WithField(logFieldError, err).Error("error encoding records")
 		w.WriteHeader(http.StatusInternalServerError)
 		return
+	}
+
+	requestLog(r).Debugf("returning records count: %d", len(records))
+	w.Header().Set(contentTypeHeader, string(mediaTypeVersion1))
+	w.Header().Set(varyHeader, contentTypeHeader)
+	if _, writeErr := w.Write(out); writeErr != nil {
+		requestLog(r).WithField(logFieldError, writeErr).Error("error writing records response")
 	}
 }
 
@@ -134,24 +137,29 @@ func (p *Webhook) ApplyChanges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
+
 	var changes plan.Changes
 	ctx := r.Context()
 	if err := json.NewDecoder(r.Body).Decode(&changes); err != nil {
-		w.Header().Set(contentTypeHeader, contentTypePlaintext)
-		w.WriteHeader(http.StatusBadRequest)
-
-		errMsg := fmt.Sprintf("error decoding changes: %s", err.Error())
-		if _, writeError := fmt.Fprint(w, errMsg); writeError != nil {
-			requestLog(r).WithField(logFieldError, writeError).Fatalf("error writing error message to response writer")
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			requestLog(r).WithField(logFieldError, err).Warn("request body too large")
+			writePlainError(w, r, http.StatusRequestEntityTooLarge, "request body too large")
+			return
 		}
+		errMsg := fmt.Sprintf("error decoding changes: %s", err.Error())
 		requestLog(r).WithField(logFieldError, err).Info(errMsg)
+		writePlainError(w, r, http.StatusBadRequest, errMsg)
 		return
 	}
 
-	requestLog(r).Debugf("requesting apply changes, create: %d , updateOld: %d, updateNew: %d, delete: %d",
+	requestLog(r).Debugf("requesting apply changes, create: %d, updateOld: %d, updateNew: %d, delete: %d",
 		len(changes.Create), len(changes.UpdateOld), len(changes.UpdateNew), len(changes.Delete))
 	if err := p.provider.ApplyChanges(ctx, &changes); err != nil {
+		requestLog(r).WithField(logFieldError, err).Error("error applying changes")
 		w.Header().Set(contentTypeHeader, contentTypePlaintext)
+		w.Header().Set(contentTypeOptionsHeader, contentTypeOptionsValue)
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
@@ -161,56 +169,73 @@ func (p *Webhook) ApplyChanges(w http.ResponseWriter, r *http.Request) {
 // AdjustEndpoints handles the post request for adjusting endpoints
 func (p *Webhook) AdjustEndpoints(w http.ResponseWriter, r *http.Request) {
 	if err := p.contentTypeHeaderCheck(w, r); err != nil {
-		log.Errorf("content type header check failed, request method: %s, request path: %s", r.Method, r.URL.Path)
+		requestLog(r).WithField(logFieldError, err).Error("content type header check failed")
 		return
 	}
 	if err := p.acceptHeaderCheck(w, r); err != nil {
-		log.Errorf("accept header check failed, request method: %s, request path: %s", r.Method, r.URL.Path)
+		requestLog(r).WithField(logFieldError, err).Error("accept header check failed")
 		return
 	}
 
-	var pve []*endpoint.Endpoint
-	if err := json.NewDecoder(r.Body).Decode(&pve); err != nil {
-		w.Header().Set(contentTypeHeader, contentTypePlaintext)
-		w.WriteHeader(http.StatusBadRequest)
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
 
-		errMessage := fmt.Sprintf("failed to decode request body: %v", err)
-		log.Infof(errMessage+" , request method: %s, request path: %s", r.Method, r.URL.Path)
-		if _, writeError := fmt.Fprint(w, errMessage); writeError != nil {
-			requestLog(r).WithField(logFieldError, writeError).Fatalf("error writing error message to response writer")
+	var endpoints []*endpoint.Endpoint
+	if err := json.NewDecoder(r.Body).Decode(&endpoints); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			requestLog(r).WithField(logFieldError, err).Warn("request body too large")
+			writePlainError(w, r, http.StatusRequestEntityTooLarge, "request body too large")
+			return
 		}
+		errMessage := fmt.Sprintf("failed to decode request body: %v", err)
+		requestLog(r).WithField(logFieldError, err).Info("failed to decode request body")
+		writePlainError(w, r, http.StatusBadRequest, errMessage)
 		return
 	}
 
-	log.Debugf("requesting adjust endpoints count: %d", len(pve))
-	pve, err := p.provider.AdjustEndpoints(pve)
+	requestLog(r).Debugf("requesting adjust endpoints count: %d", len(endpoints))
+	endpoints, err := p.provider.AdjustEndpoints(endpoints)
 	if err != nil {
+		requestLog(r).WithField(logFieldError, err).Error("error adjusting endpoints")
 		w.Header().Set(contentTypeHeader, contentTypePlaintext)
+		w.Header().Set(contentTypeOptionsHeader, contentTypeOptionsValue)
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
-	out, _ := json.Marshal(&pve)
+	out, err := json.Marshal(&endpoints)
+	if err != nil {
+		requestLog(r).WithField(logFieldError, err).Error("error encoding adjusted endpoints")
+		w.Header().Set(contentTypeHeader, contentTypePlaintext)
+		w.Header().Set(contentTypeOptionsHeader, contentTypeOptionsValue)
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
 
-	log.Debugf("return adjust endpoints response, resultEndpointCount: %d", len(pve))
+	requestLog(r).Debugf("return adjust endpoints response, resultEndpointCount: %d", len(endpoints))
 	w.Header().Set(contentTypeHeader, string(mediaTypeVersion1))
 	w.Header().Set(varyHeader, contentTypeHeader)
-	if _, writeError := fmt.Fprint(w, string(out)); writeError != nil {
-		requestLog(r).WithField(logFieldError, writeError).Fatalf("error writing response")
+	if _, writeErr := w.Write(out); writeErr != nil {
+		requestLog(r).WithField(logFieldError, writeErr).Error("error writing adjusted endpoints response")
 	}
 }
 
+// Negotiate handles the get request for provider negotiation.
 func (p *Webhook) Negotiate(w http.ResponseWriter, r *http.Request) {
 	if err := p.acceptHeaderCheck(w, r); err != nil {
 		requestLog(r).WithField(logFieldError, err).Error("accept header check failed")
 		return
 	}
 
-	w.Header().Set(contentTypeHeader, string(mediaTypeVersion1))
-	err := json.NewEncoder(w).Encode(p.provider.GetDomainFilter())
+	out, err := json.Marshal(p.provider.GetDomainFilter())
 	if err != nil {
-		log.Errorf("failed to marshal domain filter, request method: %s, request path: %s", r.Method, r.URL.Path)
+		requestLog(r).WithField(logFieldError, err).Error("failed to marshal domain filter")
 		w.WriteHeader(http.StatusInternalServerError)
 		return
+	}
+
+	w.Header().Set(contentTypeHeader, string(mediaTypeVersion1))
+	if _, writeErr := w.Write(out); writeErr != nil {
+		requestLog(r).WithField(logFieldError, writeErr).Error("error writing negotiate response")
 	}
 }
 

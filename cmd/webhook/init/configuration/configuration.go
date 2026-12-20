@@ -13,8 +13,8 @@ type Config struct {
 	ServerPort           int           `env:"SERVER_PORT" envDefault:"8888"`
 	HealthzHost          string        `env:"HEALTHZ_HOST" envDefault:"0.0.0.0"`
 	HealthzPort          int           `env:"HEALTHZ_PORT" envDefault:"8080"`
-	ServerReadTimeout    time.Duration `env:"SERVER_READ_TIMEOUT"`
-	ServerWriteTimeout   time.Duration `env:"SERVER_WRITE_TIMEOUT"`
+	ServerReadTimeout    time.Duration `env:"SERVER_READ_TIMEOUT" envDefault:"10s"`
+	ServerWriteTimeout   time.Duration `env:"SERVER_WRITE_TIMEOUT" envDefault:"30s"`
 	DomainFilter         []string      `env:"DOMAIN_FILTER" envDefault:""`
 	ExcludeDomains       []string      `env:"EXCLUDE_DOMAIN_FILTER" envDefault:""`
 	RegexDomainFilter    string        `env:"REGEXP_DOMAIN_FILTER" envDefault:""`
