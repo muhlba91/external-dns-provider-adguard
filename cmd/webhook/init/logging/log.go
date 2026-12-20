@@ -7,10 +7,10 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-// Init configures logrus level and formatter from environment variables.
+// Init configures logrus formatter and level from environment variables.
 func Init() {
-	setLogLevel()
 	setLogFormat()
+	setLogLevel()
 }
 
 func setLogFormat() {

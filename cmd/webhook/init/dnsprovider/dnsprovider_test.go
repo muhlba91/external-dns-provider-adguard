@@ -69,6 +69,23 @@ func TestInit(t *testing.T) {
 			},
 		},
 		{
+			name: "regex domain filter takes precedence over list filter",
+			config: configuration.Config{
+				DomainFilter:      []string{"other.com"},
+				RegexDomainFilter: `\.cluster1\.domain\.com$`,
+			},
+			env: map[string]string{
+				"ADGUARD_URL": "https://domain.com",
+				"DRY_RUN":     "true",
+			},
+			expectedFlags: ",important",
+			expectedJSON:  `{"regexInclude":"\\.cluster1\\.domain\\.com$"}`,
+			matches: map[string]bool{
+				"app.cluster1.domain.com": true,
+				"app.other.com":           false,
+			},
+		},
+		{
 			name: "regex domain exclusion only config for adguard provider",
 			config: configuration.Config{
 				RegexDomainExclusion: `\.cluster2\.domain\.com$`,

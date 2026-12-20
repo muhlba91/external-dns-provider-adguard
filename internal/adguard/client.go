@@ -108,6 +108,13 @@ func (c *httpClient) doRequest(ctx context.Context, method, path string, body io
 	return resp, nil
 }
 
+func drainAndClose(r io.ReadCloser) {
+	_, _ = io.Copy(io.Discard, io.LimitReader(r, maxErrorBodyBytes))
+	_ = r.Close()
+}
+
+// Status checks whether AdGuard Home is running.
+// ctx: Request context for the HTTP call.
 func (c *httpClient) Status(ctx context.Context) (bool, error) {
 	if c.config.DryRun {
 		log.Info("would check adguard configuration")
@@ -118,7 +125,7 @@ func (c *httpClient) Status(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	defer r.Body.Close()
+	defer drainAndClose(r.Body)
 
 	var resp adguardStatus
 	if err := json.NewDecoder(io.LimitReader(r.Body, maxResponseBytes)).Decode(&resp); err != nil {
@@ -129,6 +136,8 @@ func (c *httpClient) Status(ctx context.Context) (bool, error) {
 	return resp.Running, nil
 }
 
+// GetFilteringRules retrieves all user filtering rules from AdGuard Home.
+// ctx: Request context for the HTTP call.
 func (c *httpClient) GetFilteringRules(ctx context.Context) ([]string, error) {
 	if c.config.DryRun {
 		log.Info("would retrieve rules")
@@ -139,7 +148,7 @@ func (c *httpClient) GetFilteringRules(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer r.Body.Close()
+	defer drainAndClose(r.Body)
 
 	var resp getFilteringRules
 	if err := json.NewDecoder(io.LimitReader(r.Body, maxResponseBytes)).Decode(&resp); err != nil {
@@ -150,6 +159,9 @@ func (c *httpClient) GetFilteringRules(ctx context.Context) ([]string, error) {
 	return resp.UserRules, nil
 }
 
+// SetFilteringRules replaces the user filtering rules in AdGuard Home.
+// ctx: Request context for the HTTP call.
+// rules: Full list of AdGuard Home filtering rules to store.
 func (c *httpClient) SetFilteringRules(ctx context.Context, rules []string) error {
 	if c.config.DryRun {
 		log.Infof("would set rules: %+v", rules)
@@ -168,8 +180,7 @@ func (c *httpClient) SetFilteringRules(ctx context.Context, rules []string) erro
 	if err != nil {
 		return err
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, maxErrorBodyBytes))
-	_ = r.Body.Close()
+	drainAndClose(r.Body)
 
 	return nil
 }

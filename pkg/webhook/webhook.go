@@ -56,8 +56,10 @@ func (p *Webhook) acceptHeaderCheck(w http.ResponseWriter, r *http.Request) erro
 
 func (p *Webhook) headerCheck(isContentType bool, w http.ResponseWriter, r *http.Request) error {
 	var header string
+	statusCode := http.StatusNotAcceptable
 	if isContentType {
 		header = r.Header.Get(contentTypeHeader)
+		statusCode = http.StatusUnsupportedMediaType
 	} else {
 		header = r.Header.Get(acceptHeader)
 	}
@@ -68,7 +70,7 @@ func (p *Webhook) headerCheck(isContentType bool, w http.ResponseWriter, r *http
 			msg = "an accept header"
 		}
 		err := fmt.Errorf("client must provide %s", msg)
-		writePlainError(w, r, http.StatusNotAcceptable, err.Error())
+		writePlainError(w, r, statusCode, err.Error())
 		return err
 	}
 
@@ -82,14 +84,24 @@ func (p *Webhook) headerCheck(isContentType bool, w http.ResponseWriter, r *http
 		}
 
 		wrappedErr := fmt.Errorf("%s: %w", msg, err)
-		writePlainError(w, r, http.StatusUnsupportedMediaType, wrappedErr.Error())
+		writePlainError(w, r, statusCode, wrappedErr.Error())
 		return wrappedErr
 	}
 
 	return nil
 }
 
-// Health handles the health request
+// Live handles the process-only liveness request.
+// w: HTTP response writer.
+// r: Incoming HTTP request.
+func (p *Webhook) Live(w http.ResponseWriter, r *http.Request) {
+	requestLog(r).Debug("requesting livez")
+	w.WriteHeader(http.StatusOK)
+}
+
+// Health handles the readiness probe request.
+// w: HTTP response writer.
+// r: Incoming HTTP request.
 func (p *Webhook) Health(w http.ResponseWriter, r *http.Request) {
 	requestLog(r).Debug("requesting healthz")
 	if !p.provider.Health(r.Context()) {
@@ -99,7 +111,9 @@ func (p *Webhook) Health(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-// Records handles the get request for records
+// Records handles the GET request returning managed endpoints.
+// w: HTTP response writer.
+// r: Incoming HTTP request.
 func (p *Webhook) Records(w http.ResponseWriter, r *http.Request) {
 	if err := p.acceptHeaderCheck(w, r); err != nil {
 		requestLog(r).WithField(logFieldError, err).Error("accept header check failed")
@@ -124,13 +138,15 @@ func (p *Webhook) Records(w http.ResponseWriter, r *http.Request) {
 
 	requestLog(r).Debugf("returning records count: %d", len(records))
 	w.Header().Set(contentTypeHeader, string(mediaTypeVersion1))
-	w.Header().Set(varyHeader, contentTypeHeader)
+	w.Header().Set(varyHeader, acceptHeader)
 	if _, writeErr := w.Write(out); writeErr != nil {
 		requestLog(r).WithField(logFieldError, writeErr).Error("error writing records response")
 	}
 }
 
-// ApplyChanges handles the post request for record changes
+// ApplyChanges handles the POST request applying planned record changes.
+// w: HTTP response writer.
+// r: Incoming HTTP request.
 func (p *Webhook) ApplyChanges(w http.ResponseWriter, r *http.Request) {
 	if err := p.contentTypeHeaderCheck(w, r); err != nil {
 		requestLog(r).WithField(logFieldError, err).Error("content type header check failed")
@@ -148,9 +164,8 @@ func (p *Webhook) ApplyChanges(w http.ResponseWriter, r *http.Request) {
 			writePlainError(w, r, http.StatusRequestEntityTooLarge, "request body too large")
 			return
 		}
-		errMsg := fmt.Sprintf("error decoding changes: %s", err.Error())
-		requestLog(r).WithField(logFieldError, err).Info(errMsg)
-		writePlainError(w, r, http.StatusBadRequest, errMsg)
+		requestLog(r).WithField(logFieldError, err).Info("error decoding changes")
+		writePlainError(w, r, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
@@ -166,7 +181,9 @@ func (p *Webhook) ApplyChanges(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// AdjustEndpoints handles the post request for adjusting endpoints
+// AdjustEndpoints handles the POST request adjusting endpoints before planning.
+// w: HTTP response writer.
+// r: Incoming HTTP request.
 func (p *Webhook) AdjustEndpoints(w http.ResponseWriter, r *http.Request) {
 	if err := p.contentTypeHeaderCheck(w, r); err != nil {
 		requestLog(r).WithField(logFieldError, err).Error("content type header check failed")
@@ -187,9 +204,8 @@ func (p *Webhook) AdjustEndpoints(w http.ResponseWriter, r *http.Request) {
 			writePlainError(w, r, http.StatusRequestEntityTooLarge, "request body too large")
 			return
 		}
-		errMessage := fmt.Sprintf("failed to decode request body: %v", err)
 		requestLog(r).WithField(logFieldError, err).Info("failed to decode request body")
-		writePlainError(w, r, http.StatusBadRequest, errMessage)
+		writePlainError(w, r, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
@@ -213,13 +229,15 @@ func (p *Webhook) AdjustEndpoints(w http.ResponseWriter, r *http.Request) {
 
 	requestLog(r).Debugf("return adjust endpoints response, resultEndpointCount: %d", len(endpoints))
 	w.Header().Set(contentTypeHeader, string(mediaTypeVersion1))
-	w.Header().Set(varyHeader, contentTypeHeader)
+	w.Header().Set(varyHeader, acceptHeader)
 	if _, writeErr := w.Write(out); writeErr != nil {
 		requestLog(r).WithField(logFieldError, writeErr).Error("error writing adjusted endpoints response")
 	}
 }
 
 // Negotiate handles the get request for provider negotiation.
+// w: HTTP response writer.
+// r: Incoming HTTP request.
 func (p *Webhook) Negotiate(w http.ResponseWriter, r *http.Request) {
 	if err := p.acceptHeaderCheck(w, r); err != nil {
 		requestLog(r).WithField(logFieldError, err).Error("accept header check failed")
@@ -234,6 +252,7 @@ func (p *Webhook) Negotiate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set(contentTypeHeader, string(mediaTypeVersion1))
+	w.Header().Set(varyHeader, acceptHeader)
 	if _, writeErr := w.Write(out); writeErr != nil {
 		requestLog(r).WithField(logFieldError, writeErr).Error("error writing negotiate response")
 	}

@@ -42,7 +42,7 @@ func TestDNSEntryFlags(t *testing.T) {
 	}
 }
 
-func TestConfigurationRedaction(t *testing.T) {
+func TestConfiguration_Redaction(t *testing.T) {
 	u := &url.URL{
 		Scheme: "https",
 		User:   url.UserPassword("user", "urlpass"),
@@ -64,4 +64,23 @@ func TestConfigurationRedaction(t *testing.T) {
 	raw, err := json.Marshal(cfg)
 	require.NoError(t, err)
 	assert.NotContains(t, string(raw), "example-pass-value")
+	assert.NotContains(t, string(raw), "urlpass")
+
+	malformed := Configuration{URL: "https://user:secret@host:badport"}
+	assert.NotContains(t, malformed.String(), "secret")
+	assert.Contains(t, malformed.String(), "[REDACTED]")
+
+	schemeless := Configuration{URL: "admin:" + "s3cret@adguard:3000"}
+	assert.NotContains(t, schemeless.String(), "s3cret")
+	assert.Contains(t, schemeless.String(), "[REDACTED]")
+	schemelessJSON, err := json.Marshal(schemeless)
+	require.NoError(t, err)
+	assert.NotContains(t, string(schemelessJSON), "s3cret")
+
+	queryToken := Configuration{URL: "https://adguard.example.com/?token=" + "s3cret"}
+	assert.NotContains(t, queryToken.String(), "s3cret")
+	assert.Contains(t, queryToken.String(), "[REDACTED]")
+	queryJSON, err := json.Marshal(queryToken)
+	require.NoError(t, err)
+	assert.NotContains(t, string(queryJSON), "s3cret")
 }
