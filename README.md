@@ -76,6 +76,18 @@ Workarounds:
 > Skipping a migration version can leave stale rules or cause errors.
 > Follow the listed upgrade paths without skipping a version.
 
+### v11 to v12
+
+v12 hardens rule parsing, URL validation, HTTP timeouts and header handling with breaking behavior changes:
+
+- **TXT rule escaping and rollback**: v12 escapes `,` (`\,`) and `$` (`\$`) in `TXT` filtering rules for AdGuard Home's `urlfilter` parser. Downgrading to v11 after v12 writes rules loses ExternalDNS TXT ownership unless you manually remove the `\,` and `\$` escapes from the stored rules.
+- **Existing unmanaged rules**: Existing unquoted `TXT` rules containing commas (for example DMARC or DKIM values), existing rules with an unescaped `$`, and rules with non-ASCII (IDN) domain names are now treated as unmanaged with a warning logged (legacy unquoted `heritage=external-dns,...` ownership rules remain managed). Because ExternalDNS sees those unmanaged records as missing, it writes a second escaped rule alongside any old unquoted `TXT` rule it can still recreate; delete the old rule manually in AdGuard Home. Invalid new records, such as non-ASCII IDN names, are skipped with a warning while ExternalDNS still receives a success response.
+- **Logging (`LOG_FORMAT`)**: `LOG_FORMAT=text` selects text output; `LOG_FORMAT=test` (accepted in v11) now falls back to JSON.
+- **Strict `ADGUARD_URL` validation**: `ADGUARD_URL` must use `http` or `https` with a non-empty hostname and must not contain query parameters or fragments, or startup fails.
+- **HTTP timeouts**: Default server timeouts changed from unlimited to `10s` read (`SERVER_READ_TIMEOUT`) and `60s` write (`SERVER_WRITE_TIMEOUT`), and `ADGUARD_TIMEOUT` defaults to `15s`. ExternalDNS's default webhook client timeouts (`--webhook-provider-read-timeout` `5s` plus `--webhook-provider-write-timeout` `10s`) apply first; on slow AdGuard Home instances, raise those ExternalDNS flags and keep `SERVER_WRITE_TIMEOUT` above twice `ADGUARD_TIMEOUT`.
+- **HTTP header status codes**: A missing `Content-Type` returns `415` (previously `406`), and an invalid `Accept` returns `406` (previously `415`). ExternalDNS sends the expected headers; custom webhook clients may need updates.
+- **Liveness probe (`/livez`)**: `/livez` is available starting in v12.0.0; deployments pinned to v11.2.2 or older must keep `/healthz` for `livenessProbe`.
+
 ### v7 to v8
 
 v8 introduces the `HEALTHZ_HOST` and `HEALTHZ_PORT` environment variables (defaults: `0.0.0.0` and `8080`) for compatibility with the official ExternalDNS [Helm chart](https://github.com/kubernetes-sigs/external-dns/tree/master/charts/external-dns).
@@ -106,11 +118,20 @@ Run v4 long enough for ExternalDNS to migrate all old rules before upgrading to 
 
 ## Configuration
 
-Configuration options are defined via environment variables in:
+Key environment variables:
 
-- [`cmd/webhook/init/configuration/configuration.go`](cmd/webhook/init/configuration/configuration.go): webhook server, healthz/metrics listener (`/healthz` and `/metrics` on `HEALTHZ_PORT`) and domain filter options
-- [`internal/adguard/configuration.go`](internal/adguard/configuration.go): AdGuard Home connection (`ADGUARD_URL`, with `/control/` appended automatically if omitted), credentials, dry-run and rule flag options
-- [`cmd/webhook/init/logging/log.go`](cmd/webhook/init/logging/log.go): logging options (`LOG_LEVEL` and `LOG_FORMAT`)
+- `ADGUARD_URL`: AdGuard Home base URL (required; `/control/` is appended automatically if omitted)
+- `ADGUARD_USER`: username for AdGuard Home HTTP Basic Auth
+- `ADGUARD_PASSWORD`: password for AdGuard Home HTTP Basic Auth
+- `ADGUARD_SET_IMPORTANT_FLAG`: append `,important` to managed rules (default: `true`)
+- `DOMAIN_FILTER`: comma-separated list of managed domains on the webhook container
+- `DRY_RUN`: log rule changes without modifying AdGuard Home (default: `false`)
+
+All environment variables and defaults are defined in:
+
+- [`internal/adguard/configuration.go`](internal/adguard/configuration.go)
+- [`cmd/webhook/init/configuration/configuration.go`](cmd/webhook/init/configuration/configuration.go)
+- [`cmd/webhook/init/logging/log.go`](cmd/webhook/init/logging/log.go)
 
 ## Kubernetes Deployment
 
@@ -129,19 +150,21 @@ provider:
   webhook:
     image:
       repository: ghcr.io/muhlba91/external-dns-provider-adguard
-      tag: v11.2.2
+      tag: v12.0.0 # x-release-please-version
     service:
       port: 8080
     securityContext:
       runAsNonRoot: true
       readOnlyRootFilesystem: true
       allowPrivilegeEscalation: false
+      seccompProfile:
+        type: RuntimeDefault
       capabilities:
         drop:
           - ALL
     livenessProbe:
       httpGet:
-        path: /healthz
+        path: /livez
         port: 8080
       initialDelaySeconds: 10
       timeoutSeconds: 5
@@ -176,11 +199,13 @@ EOF
 helm install external-dns-adguard external-dns/external-dns -f external-dns-adguard-values.yaml
 ```
 
+Restrict ingress to port 8080 (`/livez`, `/healthz` and `/metrics`) with a Kubernetes `NetworkPolicy` so only kubelet and metrics scrapers can reach it.
+
 ---
 
 ## Development
 
-Tool versions (Go, actionlint, golangci-lint, goreleaser, rumdl) are managed with [mise](https://mise.jdx.dev): run `mise trust` and `mise install` once, then use `make lint`, `make test`, `make build`, `rumdl check` and `actionlint`.
+Tool versions (Go, actionlint, gitleaks, golangci-lint, goreleaser, rumdl) are managed with [mise](https://mise.jdx.dev): run `mise trust` and `mise install` once, then use `make check`, `make build`, `rumdl check`, `gitleaks git` and `actionlint`.
 
 ## Contributors
 
