@@ -132,6 +132,13 @@ provider:
       tag: v11.2.2
     service:
       port: 8080
+    securityContext:
+      runAsNonRoot: true
+      readOnlyRootFilesystem: true
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop:
+          - ALL
     livenessProbe:
       httpGet:
         path: /healthz
@@ -161,7 +168,7 @@ provider:
             name: adguard-configuration
             key: password
       - name: LOG_LEVEL
-        value: debug
+        value: info
       - name: DRY_RUN
         value: "false"
 EOF

@@ -38,9 +38,10 @@ func TestNewAdguardProvider(t *testing.T) {
 	log.SetLevel(log.DebugLevel)
 
 	testCases := []struct {
-		name     string
-		config   *Configuration
-		hasError bool
+		name        string
+		config      *Configuration
+		expectedURL string
+		hasError    bool
 	}{
 		{
 			name: "minimal provider config",
@@ -48,6 +49,28 @@ func TestNewAdguardProvider(t *testing.T) {
 				URL:    "https://domain.com",
 				DryRun: true,
 			},
+			expectedURL: "https://domain.com/control/",
+		},
+		{
+			name: "url ending with custom control suffix",
+			config: &Configuration{
+				URL:    "https://domain.com/adguard-control",
+				DryRun: true,
+			},
+			expectedURL: "https://domain.com/adguard-control/control/",
+		},
+		{
+			name: "url already ending with control",
+			config: &Configuration{
+				URL:    "https://domain.com/control",
+				DryRun: true,
+			},
+			expectedURL: "https://domain.com/control/",
+		},
+		{
+			name:     "nil provider config",
+			hasError: true,
+			config:   nil,
 		},
 		{
 			name:     "errornous provider config",
@@ -57,10 +80,30 @@ func TestNewAdguardProvider(t *testing.T) {
 				DryRun: false,
 			},
 		},
+		{
+			name:     "url with query parameters rejected",
+			hasError: true,
+			config: &Configuration{
+				URL:    "https://domain.com?foo=bar",
+				DryRun: true,
+			},
+		},
+		{
+			name:     "unsupported scheme rejected",
+			hasError: true,
+			config: &Configuration{
+				URL:    "ftp://domain.com",
+				DryRun: true,
+			},
+		},
 	}
 
 	for i, tc := range testCases {
 		t.Run(fmt.Sprintf("%d. %s", i+1, tc.name), func(t *testing.T) {
+			var origURL string
+			if tc.config != nil {
+				origURL = tc.config.URL
+			}
 			p, err := NewAdguardProvider(&endpoint.DomainFilter{}, tc.config)
 			if tc.hasError {
 				require.Nil(t, p)
@@ -68,6 +111,8 @@ func TestNewAdguardProvider(t *testing.T) {
 			} else {
 				require.NotNil(t, p)
 				require.NoError(t, err)
+				assert.Equal(t, tc.expectedURL, p.(*AGProvider).Configuration.URL)
+				assert.Equal(t, origURL, tc.config.URL)
 			}
 		})
 	}

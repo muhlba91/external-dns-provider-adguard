@@ -4,11 +4,20 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
+	"time"
 
 	log "github.com/sirupsen/logrus"
+)
+
+const (
+	defaultClientTimeout = 15 * time.Second
+	maxResponseBytes     = 16 << 20
+	maxErrorBodyBytes    = 1024
 )
 
 // Client interface for interacting with Adguard
@@ -19,40 +28,45 @@ type Client interface {
 	Status(ctx context.Context) (bool, error)
 }
 
-// hhtpClient type used to implement Client with an HTTP client
 type httpClient struct {
 	hc     *http.Client
 	config *Configuration
 }
 
-// adguardStatus is the response of retrieving the AdGuard status
 type adguardStatus struct {
 	Version string `json:"version"`
 	Running bool   `json:"running"`
 }
 
-// getFilteringRules is the response of retrieving filtering rules
 type getFilteringRules struct {
 	UserRules []string `json:"user_rules"`
 }
 
-// setFilteringRules is the request sent to Adguard for setting new rules
 type setFilteringRules struct {
 	Rules []string `json:"rules"`
 }
 
-// newAdguardClient initializes a new HTTP client
 func newAdguardClient(config *Configuration) (*httpClient, error) {
-	hc := http.Client{}
+	timeout := config.Timeout
+	if timeout <= 0 {
+		timeout = defaultClientTimeout
+	}
+
+	hc := http.Client{Timeout: timeout}
 	c := &httpClient{
 		hc:     &hc,
 		config: config,
 	}
 
-	// check validity of the configuration
-	s, err := c.Status(context.Background())
-	if err != nil || !s {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	s, err := c.Status(ctx)
+	if err != nil {
 		return nil, err
+	}
+	if !s {
+		return nil, errors.New("adguard home is not running")
 	}
 
 	return c, nil
@@ -66,10 +80,14 @@ func (c *httpClient) doRequest(ctx context.Context, method, path string, body io
 		return nil, err
 	}
 
-	req.SetBasicAuth(c.config.User, c.config.Password)
-	req.Header.Set("Content-Type", "application/json")
+	if c.config.User != "" || c.config.Password != "" {
+		req.SetBasicAuth(c.config.User, c.config.Password)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 
-	//nolint:gosec // we are aware that this is not secure, but it's a client to AdGuard Home, which is usually not exposed to the internet
+	//nolint:gosec // adguard home url is operator-configured via ADGUARD_URL
 	resp, err := c.hc.Do(req)
 	if err != nil {
 		return nil, err
@@ -78,6 +96,12 @@ func (c *httpClient) doRequest(ctx context.Context, method, path string, body io
 	log.Debugf("response code from %s request to %s: %d", method, path, resp.StatusCode)
 
 	if resp.StatusCode != http.StatusOK {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
+		_ = resp.Body.Close()
+		snippet := strings.TrimSpace(string(errBody))
+		if snippet != "" {
+			return nil, fmt.Errorf("%s request to %s was not successful: %d (%s)", method, path, resp.StatusCode, snippet)
+		}
 		return nil, fmt.Errorf("%s request to %s was not successful: %d", method, path, resp.StatusCode)
 	}
 
@@ -97,8 +121,7 @@ func (c *httpClient) Status(ctx context.Context) (bool, error) {
 	defer r.Body.Close()
 
 	var resp adguardStatus
-	err = json.NewDecoder(r.Body).Decode(&resp)
-	if err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxResponseBytes)).Decode(&resp); err != nil {
 		return false, err
 	}
 	log.Debugf("retrieved status: %+v", resp)
@@ -106,7 +129,6 @@ func (c *httpClient) Status(ctx context.Context) (bool, error) {
 	return resp.Running, nil
 }
 
-// Retrieves all existing filtering rules from Adguard
 func (c *httpClient) GetFilteringRules(ctx context.Context) ([]string, error) {
 	if c.config.DryRun {
 		log.Info("would retrieve rules")
@@ -120,8 +142,7 @@ func (c *httpClient) GetFilteringRules(ctx context.Context) ([]string, error) {
 	defer r.Body.Close()
 
 	var resp getFilteringRules
-	err = json.NewDecoder(r.Body).Decode(&resp)
-	if err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxResponseBytes)).Decode(&resp); err != nil {
 		return nil, err
 	}
 	log.Debugf("retrieved filtering rules: %+v", resp)
@@ -129,7 +150,6 @@ func (c *httpClient) GetFilteringRules(ctx context.Context) ([]string, error) {
 	return resp.UserRules, nil
 }
 
-// Sets new filtering rules in Adguard
 func (c *httpClient) SetFilteringRules(ctx context.Context, rules []string) error {
 	if c.config.DryRun {
 		log.Infof("would set rules: %+v", rules)
@@ -140,8 +160,7 @@ func (c *httpClient) SetFilteringRules(ctx context.Context, rules []string) erro
 	log.Debugf("sending filtering rules: %s", body)
 
 	b := bytes.NewBuffer(nil)
-	err := json.NewEncoder(b).Encode(body)
-	if err != nil {
+	if err := json.NewEncoder(b).Encode(body); err != nil {
 		return err
 	}
 
@@ -149,6 +168,7 @@ func (c *httpClient) SetFilteringRules(ctx context.Context, rules []string) erro
 	if err != nil {
 		return err
 	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, maxErrorBodyBytes))
 	_ = r.Body.Close()
 
 	return nil
