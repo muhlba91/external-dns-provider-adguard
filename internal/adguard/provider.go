@@ -24,6 +24,8 @@ import (
 // Provider extends the ExternalDNS provider interface with a health check.
 type Provider interface {
 	provider.Provider
+	// Health reports whether the AdGuard Home backend is reachable and running.
+	// ctx: Request context for the health probe.
 	Health(ctx context.Context) bool
 }
 

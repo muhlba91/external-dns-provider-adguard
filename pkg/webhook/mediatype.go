@@ -10,24 +10,24 @@ const (
 	mediaTypeVersion1 = mediaType(mediaTypeFormat + "version=1")
 )
 
+type mediaType string
+
 func supportedMediaVersions() []string {
 	return []string{"1"}
 }
-
-type mediaType string
 
 func mediaTypeVersion(v string) mediaType {
 	return mediaType(mediaTypeFormat + "version=" + v)
 }
 
-func (m mediaType) Is(headerValue string) bool {
+func (m mediaType) is(headerValue string) bool {
 	return string(m) == headerValue
 }
 
 func checkAndGetMediaTypeHeaderValue(value string) (string, error) {
 	versions := supportedMediaVersions()
 	for _, v := range versions {
-		if mediaTypeVersion(v).Is(value) {
+		if mediaTypeVersion(v).is(value) {
 			return v, nil
 		}
 	}

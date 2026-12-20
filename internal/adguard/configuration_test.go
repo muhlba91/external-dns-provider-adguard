@@ -67,6 +67,11 @@ func TestConfiguration_Redaction(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(raw), "example-pass-value")
 	assert.NotContains(t, string(raw), "urlpass")
+	assert.JSONEq(
+		t,
+		`{"URL":"https://user:xxxxx@adguard.example.com","User":"admin","DryRun":false,"SetImportantFlag":true,"Timeout":15000000000}`,
+		string(raw),
+	)
 
 	malformed := adguard.Configuration{URL: "https://user:secret@host:badport"}
 	assert.NotContains(t, malformed.String(), "secret")

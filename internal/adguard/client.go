@@ -23,8 +23,15 @@ const (
 // Client defines the AdGuard Home HTTP API operations used by the provider.
 // See the OpenAPI spec: https://raw.githubusercontent.com/AdguardTeam/AdGuardHome/master/openapi/openapi.yaml
 type Client interface {
+	// GetFilteringRules retrieves all user filtering rules from AdGuard Home.
+	// ctx: Request context for the HTTP call.
 	GetFilteringRules(ctx context.Context) ([]string, error)
+	// SetFilteringRules replaces the user filtering rules in AdGuard Home.
+	// ctx: Request context for the HTTP call.
+	// rules: Full list of AdGuard Home filtering rules to store.
 	SetFilteringRules(ctx context.Context, rules []string) error
+	// Status reports whether AdGuard Home is running.
+	// ctx: Request context for the HTTP call.
 	Status(ctx context.Context) (bool, error)
 }
 

@@ -16,11 +16,11 @@ const (
 
 // Configuration holds AdGuard Home provider settings from environment variables.
 type Configuration struct {
-	// URL is the base URL of the AdGuard Home instance.
+	// URL is the base URL of the AdGuard Home instance. Required.
 	URL string `env:"ADGUARD_URL,notEmpty" json:"URL"`
-	// User is the username for AdGuard Home HTTP basic authentication.
+	// User is the username for AdGuard Home HTTP basic authentication. Defaults to empty.
 	User string `env:"ADGUARD_USER" json:"User"`
-	// Password is the password for AdGuard Home HTTP basic authentication.
+	// Password is the password for AdGuard Home HTTP basic authentication. Defaults to empty.
 	Password string `env:"ADGUARD_PASSWORD" json:"-"`
 	// DryRun disables mutating AdGuard Home API calls when true. Defaults to false.
 	DryRun bool `env:"DRY_RUN" envDefault:"false" json:"DryRun"`
@@ -35,7 +35,10 @@ func redactURL(raw string) string {
 		return ""
 	}
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != schemeHTTP && u.Scheme != schemeHTTPS) || u.Hostname() == "" || u.Opaque != "" ||
+	if err != nil ||
+		(u.Scheme != schemeHTTP && u.Scheme != schemeHTTPS) ||
+		u.Hostname() == "" ||
+		u.Opaque != "" ||
 		u.RawQuery != "" ||
 		u.Fragment != "" {
 		return redactedValue

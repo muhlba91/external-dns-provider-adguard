@@ -236,7 +236,7 @@ func (p *Webhook) AdjustEndpoints(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// Negotiate handles the get request for provider negotiation.
+// Negotiate handles the GET request for provider negotiation.
 // w: HTTP response writer.
 // r: Incoming HTTP request.
 func (p *Webhook) Negotiate(w http.ResponseWriter, r *http.Request) {
