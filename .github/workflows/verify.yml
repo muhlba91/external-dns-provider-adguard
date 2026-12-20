@@ -189,13 +189,17 @@ jobs:
       # Go comes from mise; setup-go only restores the module cache
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
 
-      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-build-cache
+          key: build-gocache-${{ runner.os }}-${{ hashFiles('mise.toml', 'go.sum') }}
+          restore-keys: build-gocache-${{ runner.os }}-
 
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - run: goreleaser -p 3 release --snapshot --clean --skip=publish,sign --timeout 60m0s
+      - run: goreleaser -p 3 release --snapshot --clean --skip=publish,sign,sbom --timeout 60m0s
         env:
+          GOCACHE: ${{ runner.temp }}/go-build-cache
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CI_COMMIT_TIMESTAMP: ${{ github.event.pull_request.updated_at || github.event.head_commit.timestamp || github.event.repository.updated_at }}
           CI_COMMIT_SHA: ${{ github.sha }}
