@@ -9,7 +9,7 @@ import (
 	"github.com/muhlba91/external-dns-provider-adguard/cmd/webhook/init/configuration"
 )
 
-func TestInitDefaults(t *testing.T) {
+func TestInit_Defaults(t *testing.T) {
 	cfg := configuration.Init()
 
 	assert.Equal(t, "localhost", cfg.ServerHost)
@@ -17,10 +17,10 @@ func TestInitDefaults(t *testing.T) {
 	assert.Equal(t, "0.0.0.0", cfg.HealthzHost)
 	assert.Equal(t, 8080, cfg.HealthzPort)
 	assert.Equal(t, 10*time.Second, cfg.ServerReadTimeout)
-	assert.Equal(t, 30*time.Second, cfg.ServerWriteTimeout)
+	assert.Equal(t, 60*time.Second, cfg.ServerWriteTimeout)
 }
 
-func TestInitOverrides(t *testing.T) {
+func TestInit_Overrides(t *testing.T) {
 	t.Setenv("SERVER_HOST", "127.0.0.1")
 	t.Setenv("SERVER_PORT", "9999")
 	t.Setenv("SERVER_READ_TIMEOUT", "5s")

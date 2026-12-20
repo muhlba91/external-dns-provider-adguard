@@ -48,6 +48,7 @@ func Init(config configuration.Config, p *webhook.Webhook) (*http.Server, <-chan
 func InitHealthz(config configuration.Config, p *webhook.Webhook) (*http.Server, <-chan error, error) {
 	r := chi.NewRouter()
 
+	r.Get("/livez", p.Live)
 	r.Get("/healthz", p.Health)
 	r.Get("/metrics", promhttp.Handler().ServeHTTP)
 

@@ -6,21 +6,23 @@ import (
 	"strings"
 
 	"github.com/caarlos0/env/v11"
+	log "github.com/sirupsen/logrus"
+	"sigs.k8s.io/external-dns/endpoint"
+
 	"github.com/muhlba91/external-dns-provider-adguard/cmd/webhook/init/configuration"
 	"github.com/muhlba91/external-dns-provider-adguard/internal/adguard"
-	"sigs.k8s.io/external-dns/endpoint"
-	"sigs.k8s.io/external-dns/provider"
-
-	log "github.com/sirupsen/logrus"
 )
 
-type AdguardProviderFactory func(baseProvider *provider.BaseProvider, adguardConfig *adguard.Configuration) provider.Provider
-
+// Init creates an AdGuard Home provider from webhook configuration and environment variables.
+// config: Webhook configuration containing domain filter settings.
 func Init(config configuration.Config) (adguard.Provider, error) {
 	var domainFilter *endpoint.DomainFilter
 	createMsg := "creating adguard provider with "
 
 	if config.RegexDomainFilter != "" || config.RegexDomainExclusion != "" {
+		if len(config.DomainFilter) > 0 || len(config.ExcludeDomains) > 0 {
+			log.Warn("both regexp and list domain filters are set; regexp filters take precedence")
+		}
 		var err error
 		var regexInclude, regexExclude *regexp.Regexp
 		if config.RegexDomainFilter != "" {

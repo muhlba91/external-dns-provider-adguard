@@ -1,6 +1,7 @@
 package adguard
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,9 +11,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
+	"unicode"
+	"unicode/utf8"
 
 	log "github.com/sirupsen/logrus"
-	"golang.org/x/exp/maps"
 	"sigs.k8s.io/external-dns/endpoint"
 	"sigs.k8s.io/external-dns/plan"
 	"sigs.k8s.io/external-dns/provider"
@@ -25,11 +28,18 @@ type Provider interface {
 }
 
 const (
-	dnsRewritePrefix = "^$dnsrewrite=NOERROR;"
-	maxDNSNameLength = 253
-	maxDNSLabelLen   = 63
-	mxFieldCount     = 2
-	srvFieldCount    = 4
+	dnsRewritePrefix  = "^$dnsrewrite=NOERROR;"
+	maxDNSNameLength  = 253
+	maxDNSLabelLen    = 63
+	mxFieldCount      = 2
+	srvFieldCount     = 4
+	srvTargetIndex    = 3
+	minQuotedTXTLen   = 2
+	minPrintableASCII = 0x20
+	asciiDEL          = 0x7f
+	c1ControlStart    = 0x80
+	c1ControlEnd      = 0x9f
+	healthCacheTTL    = 2 * time.Second
 )
 
 // Provider type for interfacing with Adguard
@@ -38,16 +48,22 @@ type AGProvider struct {
 
 	Configuration *Configuration
 
-	mu           sync.RWMutex
-	client       Client
-	domainFilter *endpoint.DomainFilter
+	mu              sync.RWMutex
+	healthMu        sync.Mutex
+	healthCheckedAt time.Time
+	healthResult    bool
+	healthInFlight  chan struct{}
+	client          Client
+	domainFilter    *endpoint.DomainFilter
 }
 
 var (
 	errNotManaged = fmt.Errorf("not managed by external-dns")
 )
 
-// NewAdguardProvider initializes a new provider
+// NewAdguardProvider initializes a new AdGuard Home provider.
+// domainFilter: Domain filter limiting which records this provider manages.
+// config: AdGuard Home connection and behavior configuration.
 func NewAdguardProvider(domainFilter *endpoint.DomainFilter, config *Configuration) (Provider, error) {
 	if config == nil {
 		return nil, errors.New("adguard configuration must not be nil")
@@ -62,7 +78,7 @@ func NewAdguardProvider(domainFilter *endpoint.DomainFilter, config *Configurati
 
 	if parsedURL, err := url.Parse(cfg.URL); err == nil {
 		log.Debugf("using adguard at %s", parsedURL.Redacted())
-		if parsedURL.Scheme == "http" && (cfg.User != "" || cfg.Password != "") {
+		if parsedURL.Scheme == schemeHTTP && (cfg.User != "" || cfg.Password != "" || parsedURL.User != nil) {
 			log.Warn("adguard url uses cleartext http with basic authentication")
 		}
 	}
@@ -88,13 +104,13 @@ func NewAdguardProvider(domainFilter *endpoint.DomainFilter, config *Configurati
 func normalizeAdguardURL(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return "", err
+		return "", errors.New("invalid url syntax")
 	}
-	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return "", fmt.Errorf("url %q must include http or https scheme and host", u.Redacted())
+	if (u.Scheme != schemeHTTP && u.Scheme != schemeHTTPS) || u.Hostname() == "" {
+		return "", errors.New("url must include http or https scheme and host")
 	}
-	if u.RawQuery != "" || u.Fragment != "" {
-		return "", fmt.Errorf("url %q must not include query parameters or fragments", u.Redacted())
+	if u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("url must not include query parameters or fragments")
 	}
 
 	if !strings.HasSuffix(u.Path, "/") {
@@ -115,17 +131,70 @@ func (p *AGProvider) GetDomainFilter() endpoint.DomainFilterInterface {
 	return p.domainFilter
 }
 
-// Health checks if AdGuard is available
+// Health checks if AdGuard is available, caching and coalescing concurrent probe traffic.
+// ctx: Request context for the health probe.
 func (p *AGProvider) Health(ctx context.Context) bool {
-	s, err := p.client.Status(ctx)
+	p.healthMu.Lock()
+	if !p.healthCheckedAt.IsZero() && time.Since(p.healthCheckedAt) < healthCacheTTL {
+		res := p.healthResult
+		p.healthMu.Unlock()
+		return res
+	}
+	if inFlight := p.healthInFlight; inFlight != nil {
+		p.healthMu.Unlock()
+		select {
+		case <-inFlight:
+			p.healthMu.Lock()
+			res := p.healthResult
+			p.healthMu.Unlock()
+			return res
+		case <-ctx.Done():
+			return false
+		}
+	}
+
+	done := make(chan struct{})
+	p.healthInFlight = done
+	p.healthMu.Unlock()
+
+	var (
+		s         bool
+		completed bool
+	)
+	defer func() {
+		p.healthMu.Lock()
+		if completed {
+			p.healthResult = s
+			p.healthCheckedAt = time.Now()
+		} else {
+			p.healthResult = false
+		}
+		p.healthInFlight = nil
+		close(done)
+		p.healthMu.Unlock()
+	}()
+
+	timeout := defaultClientTimeout
+	if p.Configuration != nil && p.Configuration.Timeout > 0 {
+		timeout = p.Configuration.Timeout
+	}
+	// decouple the shared upstream probe from a single caller's disconnect so probes cannot poison the cache
+	probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	var err error
+	s, err = p.client.Status(probeCtx)
+	cancel()
 	if err != nil {
 		log.WithError(err).Warn("adguard health check failed")
-		return false
+		s = false
 	}
+	completed = true
+
 	return s
 }
 
-// ApplyChanges syncs the desired state with Adguard
+// ApplyChanges syncs the desired record changes with AdGuard Home.
+// ctx: Request context for AdGuard Home API calls.
+// changes: Planned creates, updates and deletes to apply.
 func (p *AGProvider) ApplyChanges(ctx context.Context, changes *plan.Changes) error {
 	log.Debugf("received changes: %+v", changes)
 
@@ -177,8 +246,20 @@ func (p *AGProvider) ApplyChanges(ctx context.Context, changes *plan.Changes) er
 		}
 	}
 
+	// identify invalid or unsupported UpdateNew entries before applying UpdateOld so existing rules are kept
+	skipUpdateOld := make(map[string]struct{})
+	for _, cep := range changes.UpdateNew {
+		if cep == nil || !p.domainFilter.Match(cep.DNSName) {
+			continue
+		}
+		if !endpointSupported(cep) || validateEndpoint(cep) != nil {
+			skipUpdateOld[endpointKey(cep)] = struct{}{}
+		}
+	}
+
 	// delete all records to be updated or deleted
-	for _, list := range [][]*endpoint.Endpoint{changes.UpdateOld, changes.Delete} {
+	for listIdx, list := range [][]*endpoint.Endpoint{changes.UpdateOld, changes.Delete} {
+		isUpdateOld := listIdx == 0
 		for _, dep := range list {
 			if dep == nil {
 				continue
@@ -188,6 +269,12 @@ func (p *AGProvider) ApplyChanges(ctx context.Context, changes *plan.Changes) er
 				continue
 			}
 			epk := endpointKey(dep)
+			if isUpdateOld {
+				if _, skip := skipUpdateOld[epk]; skip {
+					log.Warnf("keeping existing rule for %s %s because replacement endpoint is invalid", dep.DNSName, dep.RecordType)
+					continue
+				}
+			}
 			if ep, ok := eps[epk]; ok {
 				for _, t := range dep.Targets {
 					for i, target := range ep.Targets {
@@ -222,7 +309,8 @@ func (p *AGProvider) ApplyChanges(ctx context.Context, changes *plan.Changes) er
 				continue
 			}
 			if err := validateEndpoint(cep); err != nil {
-				return fmt.Errorf("invalid endpoint %q (%s): %w", cep.DNSName, cep.RecordType, err)
+				log.Warnf("skipping invalid endpoint %q (%s): %v", cep.DNSName, cep.RecordType, err)
+				continue
 			}
 
 			epk := endpointKey(cep)
@@ -262,7 +350,8 @@ func (p *AGProvider) ApplyChanges(ctx context.Context, changes *plan.Changes) er
 	return p.client.SetFilteringRules(ctx, rr)
 }
 
-// Records reads all endpoints from Adguard
+// Records reads all managed endpoints from AdGuard Home.
+// ctx: Request context for AdGuard Home API calls.
 func (p *AGProvider) Records(ctx context.Context) ([]*endpoint.Endpoint, error) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -303,7 +392,18 @@ func (p *AGProvider) Records(ctx context.Context) ([]*endpoint.Endpoint, error) 
 		}
 	}
 
-	return maps.Values(eps), nil
+	records := make([]*endpoint.Endpoint, 0, len(eps))
+	for _, ep := range eps {
+		records = append(records, ep)
+	}
+	slices.SortFunc(records, func(a, b *endpoint.Endpoint) int {
+		if c := cmp.Compare(a.DNSName, b.DNSName); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.RecordType, b.RecordType)
+	})
+
+	return records, nil
 }
 
 func endpointKey(e *endpoint.Endpoint) string {
@@ -337,7 +437,7 @@ func endpointSupported(e *endpoint.Endpoint) bool {
 }
 
 func validateEndpoint(e *endpoint.Endpoint) error {
-	if err := validateDNSName(e.DNSName, true); err != nil {
+	if err := validateDNSName(e.DNSName, true, e.RecordType == endpoint.RecordTypeTXT); err != nil {
 		return err
 	}
 	for _, t := range e.Targets {
@@ -348,7 +448,7 @@ func validateEndpoint(e *endpoint.Endpoint) error {
 	return nil
 }
 
-func validateDNSName(name string, allowWildcard bool) error {
+func validateDNSName(name string, allowWildcard, allowLabelWildcard bool) error {
 	if name == "" || containsControlChar(name) {
 		return fmt.Errorf("invalid dns name %q", name)
 	}
@@ -372,11 +472,10 @@ func validateDNSName(name string, allowWildcard bool) error {
 		if label[0] == '-' || label[len(label)-1] == '-' {
 			return fmt.Errorf("invalid dns label %q in %q", label, name)
 		}
-		for i := range len(label) {
-			c := label[i]
-			isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
-			if !isAlphaNum && c != '-' && c != '_' {
-				return fmt.Errorf("invalid character %q in dns name %q", c, name)
+		for _, r := range label {
+			isAlphaNum := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
+			if !isAlphaNum && r != '-' && r != '_' && (!allowLabelWildcard || r != '*') {
+				return fmt.Errorf("invalid character %q in dns name %q", r, name)
 			}
 		}
 	}
@@ -401,66 +500,136 @@ func validateTarget(recordType, target string, strictTXT bool) error {
 		}
 		return nil
 	case endpoint.RecordTypeCNAME, endpoint.RecordTypeNS, endpoint.RecordTypePTR:
-		return validateDNSName(target, false)
+		return validateDNSName(target, false, false)
 	case endpoint.RecordTypeMX:
-		fields := strings.Fields(target)
+		fields := strings.Split(target, " ")
 		if len(fields) != mxFieldCount {
 			return fmt.Errorf("invalid mx target %q", target)
 		}
 		if _, err := strconv.ParseUint(fields[0], 10, 16); err != nil {
 			return fmt.Errorf("invalid mx preference in %q: %w", target, err)
 		}
-		return validateDNSName(fields[1], false)
+		if fields[0] == "0" && fields[1] == "." {
+			return nil
+		}
+		return validateDNSName(fields[1], false, false)
 	case endpoint.RecordTypeSRV:
-		fields := strings.Fields(target)
+		fields := strings.Split(target, " ")
 		if len(fields) != srvFieldCount {
 			return fmt.Errorf("invalid srv target %q", target)
 		}
-		for _, num := range fields[:3] {
+		for _, num := range fields[:srvTargetIndex] {
 			if _, err := strconv.ParseUint(num, 10, 16); err != nil {
 				return fmt.Errorf("invalid srv numeric field in %q: %w", target, err)
 			}
 		}
-		if fields[3] == "." {
+		if fields[srvTargetIndex] == "." {
 			return nil
 		}
-		return validateDNSName(fields[3], false)
+		return validateDNSName(fields[srvTargetIndex], false, false)
 	case endpoint.RecordTypeTXT:
-		if strictTXT || strings.HasPrefix(target, "\"") {
+		if strictTXT {
 			return validateTXTTarget(target)
 		}
-		return nil
+		return validateExistingTXTRuleTarget(target)
 	default:
 		return fmt.Errorf("unsupported record type %q", recordType)
 	}
 }
 
 func validateTXTTarget(target string) error {
-	if strings.HasPrefix(target, "\"") {
-		if len(target) < 2 || !strings.HasSuffix(target, "\"") {
-			return fmt.Errorf("unterminated quoted txt target %q", target)
-		}
-		inner := target[1 : len(target)-1]
-		for i := 0; i < len(inner); i++ {
-			if inner[i] == '\\' && i+1 < len(inner) {
-				i++
-				continue
-			}
-			if inner[i] == '"' {
-				return fmt.Errorf("unescaped quote in txt target %q", target)
-			}
-		}
-		return nil
+	if strings.HasSuffix(target, "\\") {
+		return fmt.Errorf("trailing escape in txt target %q", target)
 	}
-	if strings.Contains(target, ",") {
-		return fmt.Errorf("unquoted comma in txt target %q", target)
+	if strings.Contains(target, `\,`) || strings.Contains(target, `\$`) {
+		return fmt.Errorf("escaped delimiter sequence in txt target %q", target)
+	}
+	if strings.HasPrefix(target, "\"") {
+		return validateQuotedTXT(target)
 	}
 	return nil
 }
 
-func containsControlChar(s string) bool {
+func validateQuotedTXT(target string) error {
+	if len(target) < minQuotedTXTLen || !strings.HasSuffix(target, "\"") {
+		return fmt.Errorf("unterminated quoted txt target %q", target)
+	}
+	inner := target[1 : len(target)-1]
+	for i := 0; i < len(inner); i++ {
+		if inner[i] == '\\' {
+			if i+1 >= len(inner) {
+				return fmt.Errorf("trailing escape in quoted txt target %q", target)
+			}
+			i++
+			continue
+		}
+		if inner[i] == '"' {
+			return fmt.Errorf("unescaped quote in txt target %q", target)
+		}
+	}
+	return nil
+}
+
+func validateExistingTXTRuleTarget(rawTarget string) error {
+	if strings.HasSuffix(rawTarget, "\\") {
+		return fmt.Errorf("trailing escape in txt rule %q", rawTarget)
+	}
+	if hasUnescapedByte(rawTarget, '$') {
+		return fmt.Errorf("unescaped options delimiter in txt rule %q", rawTarget)
+	}
+	if strings.HasPrefix(rawTarget, "\"") {
+		return validateQuotedTXT(rawTarget)
+	}
+	if hasUnescapedByte(rawTarget, ',') {
+		// allow legacy unquoted ExternalDNS TXT ownership records, but reject operator rules with AdGuard modifiers
+		if !strings.HasPrefix(rawTarget, "heritage=external-dns,") {
+			return fmt.Errorf("unquoted comma in txt rule %q", rawTarget)
+		}
+		for _, part := range strings.Split(rawTarget, ",")[1:] {
+			if !strings.HasPrefix(part, "external-dns/") {
+				return fmt.Errorf("unexpected modifier %q in txt rule %q", part, rawTarget)
+			}
+		}
+	}
+	return nil
+}
+
+func isEscapedAt(s string, idx int) bool {
+	backslashes := 0
+	for i := idx - 1; i >= 0 && s[i] == '\\'; i-- {
+		backslashes++
+	}
+	return backslashes%2 == 1
+}
+
+func hasUnescapedByte(s string, target byte) bool {
 	for i := range len(s) {
-		if s[i] < 0x20 || s[i] == 0x7f {
+		if s[i] == target && !isEscapedAt(s, i) {
+			return true
+		}
+	}
+	return false
+}
+
+func escapeTXTTarget(t string) string {
+	t = strings.ReplaceAll(t, "$", `\$`)
+	t = strings.ReplaceAll(t, ",", `\,`)
+	return t
+}
+
+func unescapeTXTTarget(t string) string {
+	t = strings.ReplaceAll(t, `\,`, ",")
+	t = strings.ReplaceAll(t, `\$`, "$")
+	return t
+}
+
+func containsControlChar(s string) bool {
+	if !utf8.ValidString(s) {
+		return true
+	}
+	for _, r := range s {
+		if r < minPrintableASCII || r == asciiDEL || (r >= c1ControlStart && r <= c1ControlEnd) ||
+			r == '\u2028' || r == '\u2029' || unicode.Is(unicode.Cf, r) {
 			return true
 		}
 	}
@@ -475,19 +644,23 @@ func deserializeToEndpoint(rule string) (*endpoint.Endpoint, error) {
 
 	domain, rest, ok := strings.Cut(rule[1:], dnsRewritePrefix)
 	if !ok {
-		return nil, errNotManaged
-	}
-	if err := validateDNSName(domain, true); err != nil {
+		if strings.Contains(rule, "$dnsrewrite=") {
+			log.Debugf("ignoring unmanaged dnsrewrite rule %q: unsupported dnsrewrite format", rule)
+		}
 		return nil, errNotManaged
 	}
 
 	recordType, rawTarget, ok := strings.Cut(rest, ";")
 	if !ok {
+		log.Warnf("ignoring unmanaged dnsrewrite rule %q: missing record target", rule)
 		return nil, errNotManaged
 	}
 
-	// strip only the provider's modifier so commas inside TXT values stay intact
-	t := strings.TrimSuffix(rawTarget, importantFlag)
+	// strip only an unescaped trailing provider modifier so escaped TXT content stays intact
+	t := rawTarget
+	if strings.HasSuffix(t, importantFlag) && !isEscapedAt(t, len(t)-len(importantFlag)) {
+		t = strings.TrimSuffix(t, importantFlag)
+	}
 
 	r := &endpoint.Endpoint{
 		RecordType: recordType,
@@ -495,10 +668,19 @@ func deserializeToEndpoint(rule string) (*endpoint.Endpoint, error) {
 		Targets:    endpoint.Targets{t},
 	}
 	if !endpointSupported(r) {
+		log.Warnf("ignoring unmanaged dnsrewrite rule %q: unsupported record type %q", rule, recordType)
+		return nil, errNotManaged
+	}
+	if err := validateDNSName(domain, true, recordType == endpoint.RecordTypeTXT); err != nil {
+		log.Warnf("ignoring unmanaged dnsrewrite rule %q: %v", rule, err)
 		return nil, errNotManaged
 	}
 	if err := validateTarget(recordType, t, false); err != nil {
+		log.Warnf("ignoring unmanaged dnsrewrite rule %q: %v", rule, err)
 		return nil, errNotManaged
+	}
+	if recordType == endpoint.RecordTypeTXT {
+		r.Targets = endpoint.Targets{unescapeTXTTarget(t)}
 	}
 
 	return r, nil
@@ -507,8 +689,12 @@ func deserializeToEndpoint(rule string) (*endpoint.Endpoint, error) {
 func serializeToString(e *endpoint.Endpoint, f string) []string {
 	r := make([]string, 0, len(e.Targets))
 	for _, t := range e.Targets {
+		value := t
+		if e.RecordType == endpoint.RecordTypeTXT {
+			value = escapeTXTTarget(t)
+		}
 		// format: "|DNS.NAME^$dnsrewrite=NOERROR;RECORD_TYPE;TARGET(,additional_flags)"
-		r = append(r, fmt.Sprintf("|%s%s%s;%s%s", e.DNSName, dnsRewritePrefix, e.RecordType, t, f))
+		r = append(r, fmt.Sprintf("|%s%s%s;%s%s", e.DNSName, dnsRewritePrefix, e.RecordType, value, f))
 	}
 	return r
 }

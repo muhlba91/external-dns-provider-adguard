@@ -70,11 +70,11 @@ func TestNewAdguardClient(t *testing.T) {
 			Timeout: 50 * time.Millisecond,
 		})
 		require.Nil(t, c)
-		require.Error(t, err)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
 	})
 }
 
-func TestHTTPClientOperations(t *testing.T) {
+func TestHTTPClient_Operations(t *testing.T) {
 	var savedRules []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, pass, ok := r.BasicAuth()
@@ -120,7 +120,7 @@ func TestHTTPClientOperations(t *testing.T) {
 	assert.Equal(t, want, got)
 }
 
-func TestHTTPClientDryRun(t *testing.T) {
+func TestHTTPClient_DryRun(t *testing.T) {
 	c, err := newAdguardClient(&Configuration{
 		URL:    "https://domain.com/control/",
 		DryRun: true,

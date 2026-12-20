@@ -170,7 +170,7 @@ func executeRequests(t *testing.T, baseURL string, mp *mockProvider, testCases [
 	}
 }
 
-func TestInitBindError(t *testing.T) {
+func TestInit_BindError(t *testing.T) {
 	mp := &mockProvider{}
 	hook := webhook.New(mp)
 	cfg := configuration.Config{
@@ -184,7 +184,6 @@ func TestInitBindError(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = srv.Close() }()
 
-	// Attempting to bind an invalid address returns an immediate startup error.
 	badCfg := cfg
 	badCfg.ServerHost = "256.256.256.256"
 	_, _, err = server.Init(badCfg, hook)
@@ -199,6 +198,20 @@ func TestHealth(t *testing.T) {
 	_, healthzURL, mp := startTestServers(t)
 
 	testCases := []testCase{
+		{
+			name:               "livez ok when healthy",
+			healthOK:           true,
+			method:             http.MethodGet,
+			path:               "/livez",
+			expectedStatusCode: http.StatusOK,
+		},
+		{
+			name:               "livez ok when upstream unhealthy",
+			healthOK:           false,
+			method:             http.MethodGet,
+			path:               "/livez",
+			expectedStatusCode: http.StatusOK,
+		},
 		{
 			name:               "health ok",
 			healthOK:           true,
@@ -241,6 +254,7 @@ func TestRecords(t *testing.T) {
 			expectedStatusCode: http.StatusOK,
 			expectedResponseHeaders: map[string]string{
 				"Content-Type": webhookMediaType,
+				"Vary":         "Accept",
 			},
 			expectedBody: `[{"dnsName":"test.example.com","targets":["1.2.3.4"],"recordType":"A","recordTTL":3600,"labels":{"label1":"value1"}}]`,
 		},
@@ -260,7 +274,7 @@ func TestRecords(t *testing.T) {
 			method:             http.MethodGet,
 			headers:            map[string]string{"Accept": "invalid"},
 			path:               "/records",
-			expectedStatusCode: http.StatusUnsupportedMediaType,
+			expectedStatusCode: http.StatusNotAcceptable,
 			expectedResponseHeaders: map[string]string{
 				"Content-Type":           plainContentType,
 				"X-Content-Type-Options": "nosniff",
@@ -285,11 +299,11 @@ func TestApplyChanges(t *testing.T) {
 
 	testCases := []testCase{
 		{
-			name:    "valid case",
-			method:  http.MethodPost,
-			headers: map[string]string{"Content-Type": webhookMediaType},
-			path:    "/records",
-			body:    `{"Create":[{"dnsName":"test.example.com","targets":["11.11.11.11"],"recordType":"A","recordTTL":3600,"labels":{"label1":"value1","label2":"value2"}}]}`,
+			name:               "valid case",
+			method:             http.MethodPost,
+			headers:            map[string]string{"Content-Type": webhookMediaType},
+			path:               "/records",
+			body:               `{"Create":[{"dnsName":"test.example.com","targets":["11.11.11.11"],"recordType":"A","recordTTL":3600,"labels":{"label1":"value1","label2":"value2"}}]}`,
 			expectedStatusCode: http.StatusNoContent,
 			expectedChanges: &plan.Changes{
 				Create: []*endpoint.Endpoint{
@@ -339,7 +353,7 @@ func TestApplyChanges(t *testing.T) {
 			name:               "no content type header",
 			method:             http.MethodPost,
 			path:               "/records",
-			expectedStatusCode: http.StatusNotAcceptable,
+			expectedStatusCode: http.StatusUnsupportedMediaType,
 			expectedResponseHeaders: map[string]string{
 				"Content-Type":           plainContentType,
 				"X-Content-Type-Options": "nosniff",
@@ -372,7 +386,7 @@ func TestApplyChanges(t *testing.T) {
 				"Content-Type":           plainContentType,
 				"X-Content-Type-Options": "nosniff",
 			},
-			expectedBody: "error decoding changes: invalid character 'i' looking for beginning of value",
+			expectedBody: "invalid request body",
 		},
 		{
 			name:     "backend error",
@@ -425,6 +439,7 @@ func TestAdjustEndpoints(t *testing.T) {
 			expectedStatusCode: http.StatusOK,
 			expectedResponseHeaders: map[string]string{
 				"Content-Type": webhookMediaType,
+				"Vary":         "Accept",
 			},
 			expectedBody: `[{"dnsName":"adjusted.example.com","targets":["1.2.3.4"],"recordType":"A","recordTTL":3600,"labels":{"label1":"value1"}}]`,
 			expectedEndpointsToAdjust: []*endpoint.Endpoint{
@@ -442,7 +457,7 @@ func TestAdjustEndpoints(t *testing.T) {
 			method:             http.MethodPost,
 			headers:            map[string]string{"Accept": webhookMediaType},
 			path:               "/adjustendpoints",
-			expectedStatusCode: http.StatusNotAcceptable,
+			expectedStatusCode: http.StatusUnsupportedMediaType,
 			expectedResponseHeaders: map[string]string{
 				"Content-Type":           plainContentType,
 				"X-Content-Type-Options": "nosniff",
@@ -484,7 +499,7 @@ func TestAdjustEndpoints(t *testing.T) {
 				"Accept":       "invalid",
 			},
 			path:               "/adjustendpoints",
-			expectedStatusCode: http.StatusUnsupportedMediaType,
+			expectedStatusCode: http.StatusNotAcceptable,
 			expectedResponseHeaders: map[string]string{
 				"Content-Type":           plainContentType,
 				"X-Content-Type-Options": "nosniff",
@@ -505,7 +520,7 @@ func TestAdjustEndpoints(t *testing.T) {
 				"Content-Type":           plainContentType,
 				"X-Content-Type-Options": "nosniff",
 			},
-			expectedBody: "failed to decode request body: invalid character '%' looking for beginning of value",
+			expectedBody: "invalid request body",
 		},
 		{
 			name:     "backend error",
@@ -549,6 +564,7 @@ func TestNegotiate(t *testing.T) {
 			expectedStatusCode: http.StatusOK,
 			expectedResponseHeaders: map[string]string{
 				"Content-Type": webhookMediaType,
+				"Vary":         "Accept",
 			},
 			expectedBody: `{"include":["a.de"]}`,
 		},
@@ -568,7 +584,7 @@ func TestNegotiate(t *testing.T) {
 			method:             http.MethodGet,
 			headers:            map[string]string{"Accept": "invalid"},
 			path:               "/",
-			expectedStatusCode: http.StatusUnsupportedMediaType,
+			expectedStatusCode: http.StatusNotAcceptable,
 			expectedResponseHeaders: map[string]string{
 				"Content-Type":           plainContentType,
 				"X-Content-Type-Options": "nosniff",
@@ -580,7 +596,7 @@ func TestNegotiate(t *testing.T) {
 	executeRequests(t, baseURL, mp, testCases)
 }
 
-func TestShutdownGracefullyOnServerError(t *testing.T) {
+func TestShutdownGracefully_OnServerError(t *testing.T) {
 	errCh := make(chan error, 1)
 	wantErr := errors.New("serve failed")
 	errCh <- wantErr
