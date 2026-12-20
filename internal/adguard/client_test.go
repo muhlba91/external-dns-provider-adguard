@@ -135,5 +135,8 @@ func TestHTTPClient_DryRun(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, rules)
 
-	require.NoError(t, c.SetFilteringRules(context.Background(), []string{"|a.example.com^$dnsrewrite=NOERROR;A;1.1.1.1"}))
+	require.NoError(
+		t,
+		c.SetFilteringRules(context.Background(), []string{"|a.example.com^$dnsrewrite=NOERROR;A;1.1.1.1"}),
+	)
 }

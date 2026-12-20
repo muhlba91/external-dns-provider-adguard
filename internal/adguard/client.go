@@ -99,7 +99,13 @@ func (c *httpClient) doRequest(ctx context.Context, method, path string, body io
 		_ = resp.Body.Close()
 		snippet := strings.TrimSpace(string(errBody))
 		if snippet != "" {
-			return nil, fmt.Errorf("%s request to %s was not successful: %d (%s)", method, path, resp.StatusCode, snippet)
+			return nil, fmt.Errorf(
+				"%s request to %s was not successful: %d (%s)",
+				method,
+				path,
+				resp.StatusCode,
+				snippet,
+			)
 		}
 		return nil, fmt.Errorf("%s request to %s was not successful: %d", method, path, resp.StatusCode)
 	}

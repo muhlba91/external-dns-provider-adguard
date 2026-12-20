@@ -35,7 +35,9 @@ func redactURL(raw string) string {
 		return ""
 	}
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != schemeHTTP && u.Scheme != schemeHTTPS) || u.Hostname() == "" || u.Opaque != "" || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || (u.Scheme != schemeHTTP && u.Scheme != schemeHTTPS) || u.Hostname() == "" || u.Opaque != "" ||
+		u.RawQuery != "" ||
+		u.Fragment != "" {
 		return redactedValue
 	}
 	return u.Redacted()

@@ -4,12 +4,13 @@ import (
 	"fmt"
 	"os"
 
+	log "github.com/sirupsen/logrus"
+
 	"github.com/muhlba91/external-dns-provider-adguard/cmd/webhook/init/configuration"
 	"github.com/muhlba91/external-dns-provider-adguard/cmd/webhook/init/dnsprovider"
 	"github.com/muhlba91/external-dns-provider-adguard/cmd/webhook/init/logging"
 	"github.com/muhlba91/external-dns-provider-adguard/cmd/webhook/init/server"
 	"github.com/muhlba91/external-dns-provider-adguard/pkg/webhook"
-	log "github.com/sirupsen/logrus"
 )
 
 const banner = `
