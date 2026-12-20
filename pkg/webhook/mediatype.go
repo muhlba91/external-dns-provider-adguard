@@ -10,7 +10,9 @@ const (
 	mediaTypeVersion1 = mediaType(mediaTypeFormat + "version=1")
 )
 
-var supportedMediaVersions = []string{"1"}
+func supportedMediaVersions() []string {
+	return []string{"1"}
+}
 
 type mediaType string
 
@@ -23,14 +25,15 @@ func (m mediaType) Is(headerValue string) bool {
 }
 
 func checkAndGetMediaTypeHeaderValue(value string) (string, error) {
-	for _, v := range supportedMediaVersions {
+	versions := supportedMediaVersions()
+	for _, v := range versions {
 		if mediaTypeVersion(v).Is(value) {
 			return v, nil
 		}
 	}
 
-	supported := make([]string, 0, len(supportedMediaVersions))
-	for _, v := range supportedMediaVersions {
+	supported := make([]string, 0, len(versions))
+	for _, v := range versions {
 		supported = append(supported, string(mediaTypeVersion(v)))
 	}
 	return "", fmt.Errorf("unsupported media type version; supported media types are: '%s'", strings.Join(supported, ", "))

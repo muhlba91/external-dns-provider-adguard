@@ -1,4 +1,4 @@
-package dnsprovider
+package dnsprovider_test
 
 import (
 	"encoding/json"
@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/muhlba91/external-dns-provider-adguard/cmd/webhook/init/configuration"
+	"github.com/muhlba91/external-dns-provider-adguard/cmd/webhook/init/dnsprovider"
 	"github.com/muhlba91/external-dns-provider-adguard/internal/adguard"
 )
 
@@ -139,7 +140,7 @@ func TestInit(t *testing.T) {
 				t.Setenv(k, v)
 			}
 
-			dnsProvider, err := Init(tc.config)
+			dnsProvider, err := dnsprovider.Init(tc.config)
 
 			if tc.expectedError != "" {
 				assert.EqualError(t, err, tc.expectedError, "expecting error")

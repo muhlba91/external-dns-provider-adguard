@@ -87,7 +87,6 @@ func (c *httpClient) doRequest(ctx context.Context, method, path string, body io
 		req.Header.Set("Content-Type", "application/json")
 	}
 
-	//nolint:gosec // adguard home url is operator-configured via ADGUARD_URL
 	resp, err := c.hc.Do(req)
 	if err != nil {
 		return nil, err
@@ -108,9 +107,8 @@ func (c *httpClient) doRequest(ctx context.Context, method, path string, body io
 	return resp, nil
 }
 
-func drainAndClose(r io.ReadCloser) {
+func drainBody(r io.Reader) {
 	_, _ = io.Copy(io.Discard, io.LimitReader(r, maxErrorBodyBytes))
-	_ = r.Close()
 }
 
 // Status checks whether AdGuard Home is running.
@@ -125,11 +123,14 @@ func (c *httpClient) Status(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	defer drainAndClose(r.Body)
+	defer func() {
+		drainBody(r.Body)
+		_ = r.Body.Close()
+	}()
 
 	var resp adguardStatus
-	if err := json.NewDecoder(io.LimitReader(r.Body, maxResponseBytes)).Decode(&resp); err != nil {
-		return false, err
+	if decodeErr := json.NewDecoder(io.LimitReader(r.Body, maxResponseBytes)).Decode(&resp); decodeErr != nil {
+		return false, decodeErr
 	}
 	log.Debugf("retrieved status: %+v", resp)
 
@@ -148,11 +149,14 @@ func (c *httpClient) GetFilteringRules(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer drainAndClose(r.Body)
+	defer func() {
+		drainBody(r.Body)
+		_ = r.Body.Close()
+	}()
 
 	var resp getFilteringRules
-	if err := json.NewDecoder(io.LimitReader(r.Body, maxResponseBytes)).Decode(&resp); err != nil {
-		return nil, err
+	if decodeErr := json.NewDecoder(io.LimitReader(r.Body, maxResponseBytes)).Decode(&resp); decodeErr != nil {
+		return nil, decodeErr
 	}
 	log.Debugf("retrieved filtering rules: %+v", resp)
 
@@ -180,7 +184,10 @@ func (c *httpClient) SetFilteringRules(ctx context.Context, rules []string) erro
 	if err != nil {
 		return err
 	}
-	drainAndClose(r.Body)
+	defer func() {
+		drainBody(r.Body)
+		_ = r.Body.Close()
+	}()
 
 	return nil
 }

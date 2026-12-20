@@ -1,4 +1,4 @@
-package adguard
+package adguard //nolint:testpackage // tests unexported http client
 
 import (
 	"context"
@@ -78,7 +78,7 @@ func TestHTTPClient_Operations(t *testing.T) {
 	var savedRules []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, pass, ok := r.BasicAuth()
-		require.True(t, ok)
+		assert.True(t, ok)
 		assert.Equal(t, "admin", user)
 		assert.Equal(t, "secret", pass)
 
@@ -94,7 +94,7 @@ func TestHTTPClient_Operations(t *testing.T) {
 			assert.Equal(t, http.MethodPost, r.Method)
 			assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
 			var body setFilteringRules
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 			savedRules = body.Rules
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("ok"))
