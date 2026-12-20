@@ -109,7 +109,7 @@ jobs:
           make test
 
       - run: |
-          go install github.com/mattn/goveralls@v0.0.12
+          go install github.com/mattn/goveralls@latest
           goveralls -coverprofile=covprofile -service=github
         env:
           COVERALLS_TOKEN: ${{ secrets.GITHUB_TOKEN }}
