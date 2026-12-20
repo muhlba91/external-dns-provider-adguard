@@ -1,15 +1,16 @@
 {
-    "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-    "extends": [
-        "github>muhlba91/renovate-config",
-        "github>muhlba91/renovate-config:automerge(patch)",
-        "github>muhlba91/renovate-config:automerge(minor)",
-        "github>muhlba91/renovate-config:group-go"
-    ],
-    "enabledManagers": [
-        "github-actions",
-        "gomod",
-        "dockerfile",
-        "mise"
-    ]
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "github>muhlba91/renovate-config",
+    "github>muhlba91/renovate-config:automerge(patch)",
+    "github>muhlba91/renovate-config:automerge(minor)",
+    "github>muhlba91/renovate-config:group-go"
+  ],
+  "enabledManagers": [
+    "github-actions",
+    "gomod",
+    "dockerfile",
+    "mise",
+    "pre-commit"
+  ]
 }

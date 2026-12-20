@@ -57,6 +57,41 @@ jobs:
 
       - run: actionlint
 
+  rumdl:
+    runs-on: ubuntu-latest
+    name: rumdl
+
+    steps:
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+
+      - run: rumdl check
+
+  gitleaks:
+    runs-on: ubuntu-latest
+    name: gitleaks
+
+    steps:
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+
+      - run: gitleaks git --no-banner --redact
+
   lint_provider:
     runs-on: ubuntu-latest
     name: Lint Provider
@@ -73,7 +108,7 @@ jobs:
 
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
 
-      # Go comes from mise; setup-go only restores the module cache.
+      # Go comes from mise; setup-go only restores the module cache
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
 
       - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
@@ -83,8 +118,7 @@ jobs:
           skip-cache: true
           skip-save-cache: true
 
-      - run: |
-          go vet ./...
+      - run: go vet ./...
 
   test:
     runs-on: ubuntu-latest
@@ -102,11 +136,10 @@ jobs:
 
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
 
-      # Go comes from mise; setup-go only restores the module cache.
+      # Go comes from mise; setup-go only restores the module cache
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
 
-      - run: |
-          make test
+      - run: make test
 
       - run: |
           go install github.com/mattn/goveralls@latest
@@ -153,16 +186,15 @@ jobs:
 
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
 
-      # Go comes from mise; setup-go only restores the module cache.
+      # Go comes from mise; setup-go only restores the module cache
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
 
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
 
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - run: goreleaser -p 3 release --snapshot --clean --skip=publish --timeout 60m0s
+      - run: goreleaser -p 3 release --snapshot --clean --skip=publish,sign --timeout 60m0s
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CI_COMMIT_TIMESTAMP: ${{ github.event.pull_request.updated_at || github.event.head_commit.timestamp || github.event.repository.updated_at }}

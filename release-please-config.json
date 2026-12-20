@@ -6,13 +6,18 @@
             "package-name": "main",
             "include-component-in-tag": false,
             "changelog-path": "CHANGELOG.md",
-            "extra-files": []
+            "extra-files": [
+                {
+                    "type": "generic",
+                    "path": "README.md"
+                }
+            ]
         }
     },
     "include-v-in-tag": true,
     "skip-github-release": false,
     "pull-request-title-pattern": "chore(release): release ${version}",
-    "pull-request-header": ":robot: I have created a release",
+    "pull-request-header": "I have created a release",
     "label": "release",
     "changelog-type": "default",
     "changelog-sections": [
