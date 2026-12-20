@@ -1,4 +1,4 @@
-# External DNS - Adguard Home Provider (Webhook)
+# ExternalDNS - AdGuard Home Provider (Webhook)
 
 [![License](https://img.shields.io/github/license/muhlba91/external-dns-provider-adguard?style=for-the-badge)](LICENSE.md)
 [![Build status](https://img.shields.io/github/actions/workflow/status/muhlba91/external-dns-provider-adguard/verify.yml?style=for-the-badge)](https://github.com/muhlba91/external-dns-provider-adguard/actions/workflows/verify.yml)
@@ -8,20 +8,15 @@
 [![Contributors](https://img.shields.io/github/all-contributors/muhlba91/external-dns-provider-adguard?color=ee8449&style=for-the-badge)](#contributors)
 <a href="https://www.buymeacoffee.com/muhlba91" target="_blank"><img src="https://cdn.buymeacoffee.com/buttons/default-orange.png" alt="Buy Me A Coffee" height="28" width="150"></a>
 
-The Adguard Home Provider Webhook for [External DNS](https://github.com/kubernetes-sigs/external-dns) provides support for [Adguard Home filtering rules](https://github.com/AdguardTeam/AdGuardHome/wiki/Hosts-Blocklists#adblock-style).
+The AdGuard Home Provider Webhook for [ExternalDNS](https://github.com/kubernetes-sigs/external-dns) manages [AdGuard Home filtering rules](https://github.com/AdguardTeam/AdGuardHome/wiki/Hosts-Blocklists#adblock-style).
 
-The provider is hugely based on <https://github.com/ionos-cloud/external-dns-ionos-webhook>.
-
----
+The provider is based on <https://github.com/ionos-cloud/external-dns-ionos-webhook>.
 
 > [!WARNING]
-> **Please make yourself familiar with the [limitations](#limitations) before using this provider!**
-
----
+> This provider can overwrite existing AdGuard Home filtering rules within its domain filter.
+> Review the [limitations](#limitations) before deploying.
 
 ## Supported DNS Record Types
-
-The following DNS record types are supported:
 
 - `A`
 - `AAAA`
@@ -32,16 +27,15 @@ The following DNS record types are supported:
 - `PTR`
 - `MX`
 
-## Adguard Home Filtering Rules
+## AdGuard Home Filtering Rules
 
-The provider manages Adguard Home filtering rules following the [Adblock-style syntax](https://github.com/AdguardTeam/AdGuardHome/wiki/Hosts-Blocklists#adblock-style), which allows this provider to - theoretically - support all kinds of DNS record types.
+The provider manages AdGuard Home filtering rules in Adblock-style syntax, which can represent all supported DNS record types.
 
-Each record will be added in the format `|DNS.NAME^dnsrewrite=NOERROR;RECORD_TYPE;TARGET`.
-Examples are:
+Each record is added in the format `|DNS.NAME^$dnsrewrite=NOERROR;RECORD_TYPE;TARGET,important` (without `,important` when `ADGUARD_SET_IMPORTANT_FLAG` is `false`). Examples:
 
 ```txt
-|my.domain.com^dnsrewrite=NOERROR;A;1.2.3.4
-|my.domain.com^dnsrewrite=NOERROR;AAAA;1111:2222::3
+|my.domain.com^$dnsrewrite=NOERROR;A;1.2.3.4,important
+|my.domain.com^$dnsrewrite=NOERROR;AAAA;1111:2222::3,important
 ```
 
 ## Limitations
@@ -49,81 +43,95 @@ Examples are:
 ### Rule Ownership
 
 > [!IMPORTANT]
-> This provider takes **ownership** of **all rules** matching above mentioned format!
+> This provider takes ownership of all rules matching the format above within its configured domain filter.
+> Define manually managed rules for filtered domains as `DNSEndpoint` objects with the ExternalDNS `crd` source enabled, or exclude those domains via domain filters.
 
-Adguard does not support inline comments for filtering rules, making it impossible to filter out only rules set by External DNS.
-If you require **manually set rules**, it is adviced to define them as **`DNSEndpoint`** objects and enable the `crd` source in External DNS.
+AdGuard Home does not support inline comments for filtering rules, so the provider cannot distinguish its own rules from manual rules with the same syntax inside the configured domain filter.
 
-However, rules **not matching** above format, for example, `|domain.to.block`, **will not be modified**.
+Rules not matching the format above (for example, `|domain.to.block`) and rules outside the configured domain filter are not modified.
 
----
+### Multiple ExternalDNS Instances
+
+Multiple ExternalDNS instances can share one AdGuard Home server when each instance sets a unique `--txt-owner-id` and disjoint domain filters on the webhook container (`DOMAIN_FILTER`, `EXCLUDE_DOMAIN_FILTER`, `REGEXP_DOMAIN_FILTER` or `REGEXP_DOMAIN_FILTER_EXCLUSION`).
+
+AdGuard Home's `/control/filtering/set_rules` API replaces the entire user rules list on every write, so concurrent updates from two instances can overwrite each other until the next reconciliation cycle. Use staggered `--interval` values across instances to reduce concurrent writes.
+
+### Local CNAME Targets
+
+AdGuard Home does not re-evaluate custom `$dnsrewrite` filtering rules when resolving a `CNAME` target and forwards the target lookup to upstream DNS servers instead ([AdGuardHome#8630](https://github.com/AdguardTeam/AdGuardHome/issues/8630)); if the target `A` or `AAAA` record only exists as an AdGuard Home filtering rule, queries return NXDOMAIN.
+
+Workarounds:
+
+- Add a domain-specific upstream override in AdGuard Home under Settings > DNS settings > Upstream DNS servers that points back to AdGuard Home's DNS address. Scope the override to the exact `CNAME` target FQDN rather than a whole zone because queries for non-existent subdomains under a self-referencing zone override loop until timeout.
+
+  ```txt
+  [/ingress.example.com/]127.0.0.1
+  ```
+
+- For Kubernetes Ingress resources that already expose a LoadBalancer IP, omit `external-dns.alpha.kubernetes.io/target` so ExternalDNS creates `A` or `AAAA` records directly.
 
 ## Migrations
 
 > [!IMPORTANT]
-> **If** an **upgrade path** between version is **listed here**, please make sure to **follow** those paths **without skipping a version**!
-> Otherwise, the correct behaviour cannot be guaranteed, resulting in possible inconsistencies or errors.
+> Skipping a migration version can leave stale rules or cause errors.
+> Follow the listed upgrade paths without skipping a version.
 
 ### v7 to v8
 
-`v8` introduces the `HEALTHZ_ADDRESS` (default: `0.0.0.0`) and `HEALTHZ_PORT` (default: `8080`) environment variable to introduce compatibility with the official Helm chart.
+v8 introduces the `HEALTHZ_HOST` and `HEALTHZ_PORT` environment variables (defaults: `0.0.0.0` and `8080`) for compatibility with the official ExternalDNS [Helm chart](https://github.com/kubernetes-sigs/external-dns/tree/master/charts/external-dns).
 
-Attention: if you are using a customized Helm chart, make sure to adjust the probes accordingly.
+**Attention**: if you use a customized Helm chart, adjust the probes accordingly.
 
 ### v5 to v6
 
-`v6` introduces the `ADGUARD_SET_IMPORTANT_FLAG` environment variable to set the `important` flag for AdGuard rules. This is enabled by default.
+v6 introduces the `ADGUARD_SET_IMPORTANT_FLAG` environment variable to add the `important` modifier to AdGuard Home rules (enabled by default).
 
-To keep the previous behaviour of `v5`, set `ADGUARD_SET_IMPORTANT_FLAG` to `false`.
+To keep the previous v5 behavior, set `ADGUARD_SET_IMPORTANT_FLAG` to `false`.
 
 ### v4 to v5
 
-In `v5` removes the automated migration from the old rules syntax (`v3`) to the new syntax introduced in `v4`.
+v5 removes the automated migration from the v3 rule syntax to the v4 rule syntax.
 
-Attention: if you skip the upgrade to `v4`, old rules will be dangling and will cause issues.
+**Attention**: skipping the upgrade to v4 leaves old rules dangling and causes inconsistencies.
 
 ### v3 to v4
 
-In `v3` the rule format was `||DNS.NAME^dnsrewrite=NOERROR;RECORD_TYPE;TARGET`.
+In v3 the rule format was `||DNS.NAME^$dnsrewrite=NOERROR;RECORD_TYPE;TARGET`.
 
-In `v4` this was changed to `|DNS.NAME^dnsrewrite=NOERROR;RECORD_TYPE;TARGET` to solve issues with handling subdomains.
+In v4 this changed to `|DNS.NAME^$dnsrewrite=NOERROR;RECORD_TYPE;TARGET` to fix subdomain handling.
 
-`v4` also introduces an automated migration from the old syntax to the new one.
-To achieve this the provider reads the old syntax when updating rules but ignores them when providing the existing rules to ExternalDNS.
-In fact, ExternalDNS tries to create those rules and the provider will re-write those in AdGuard using the new syntax.
+v4 also introduced an automated migration from the old syntax to the new one. The provider read the old syntax when updating rules but ignored it when returning existing records to ExternalDNS, so ExternalDNS recreated those rules in the new syntax.
 
-Please make sure `v4` runs for some time in your cluster to ensure the migration of all old rules.
-
----
+Run v4 long enough for ExternalDNS to migrate all old rules before upgrading to v5.
 
 ## Configuration
 
-See [cmd/webhook/init/configuration/configuration.go](./cmd/webhook/init/configuration/configuration.go) for all available configuration options of the webhook sidecar, and [internal/adguard/configuration.go](./internal/adguard/configuration.go) for all available configuration options of the Adguard provider.
+Configuration options are defined via environment variables in:
 
----
+- [`cmd/webhook/init/configuration/configuration.go`](cmd/webhook/init/configuration/configuration.go): webhook server, healthz/metrics listener (`/healthz` and `/metrics` on `HEALTHZ_PORT`) and domain filter options
+- [`internal/adguard/configuration.go`](internal/adguard/configuration.go): AdGuard Home connection (`ADGUARD_URL`, with `/control/` appended automatically if omitted), credentials, dry-run and rule flag options
+- [`cmd/webhook/init/logging/log.go`](cmd/webhook/init/logging/log.go): logging options (`LOG_LEVEL` and `LOG_FORMAT`)
 
 ## Kubernetes Deployment
 
-The Adguard webhook is provided as an OCI image in [ghcr.io/muhlba91/external-dns-provider-adguard](https://ghcr.io/muhlba91/external-dns-provider-adguard).
+The AdGuard Home webhook image is published to [ghcr.io/muhlba91/external-dns-provider-adguard](https://ghcr.io/muhlba91/external-dns-provider-adguard).
 
-The following example shows the deployment as a [sidecar container](https://kubernetes.io/docs/concepts/workloads/pods/#workload-resources-for-managing-pods) in the ExternalDNS pod using the ExternalDNS [included Helm chart](https://github.com/kubernetes-sigs/external-dns/tree/master/charts/external-dns).
+The following example deploys the webhook as a [sidecar container](https://kubernetes.io/docs/concepts/workloads/pods/sidecar-containers/) in the ExternalDNS pod using the official ExternalDNS Helm chart.
 
-```shell
+```bash
 helm repo add external-dns https://kubernetes-sigs.github.io/external-dns/
 
-# create the adguard configuration
 kubectl create secret generic adguard-configuration --from-literal=url='<ADGUARD_URL>' --from-literal=user='<ADGUARD_USER>' --from-literal=password='<ADGUARD_PASSWORD>'
 
-# create the helm values file
 cat <<EOF > external-dns-adguard-values.yaml
 provider:
   name: webhook
   webhook:
     image:
       repository: ghcr.io/muhlba91/external-dns-provider-adguard
-      tag: latest
+      tag: v11.2.2
     service:
-      port: 8888
+      port: 8080
     livenessProbe:
       httpGet:
         path: /healthz
@@ -158,7 +166,6 @@ provider:
         value: "false"
 EOF
 
-# install external-dns with helm
 helm install external-dns-adguard external-dns/external-dns -f external-dns-adguard-values.yaml
 ```
 
@@ -166,7 +173,7 @@ helm install external-dns-adguard external-dns/external-dns -f external-dns-adgu
 
 ## Development
 
-Tool versions (Go, golangci-lint, goreleaser) are managed with [mise](https://mise.jdx.dev): run `mise trust` and `mise install` once, then use the usual commands (`make ...`, `go test ./...`).
+Tool versions (Go, actionlint, golangci-lint, goreleaser, rumdl) are managed with [mise](https://mise.jdx.dev): run `mise trust` and `mise install` once, then use `make lint`, `make test`, `make build`, `rumdl check` and `actionlint`.
 
 ## Contributors
 
@@ -191,5 +198,8 @@ Thanks goes to these wonderful people ([emoji key](https://allcontributors.org/d
 
 <!-- ALL-CONTRIBUTORS-LIST:END -->
 
-This project follows the [all-contributors](https://github.com/all-contributors/all-contributors) specification. Contributions of any kind welcome!
-To add a contributor, run `npx all-contributors-cli add <username> <contribution-types>` (requires a local Node installation).
+This project follows the [all-contributors](https://github.com/all-contributors/all-contributors) specification. Contributions of any kind are welcome. To add a contributor (requires a local Node installation), run:
+
+```bash
+npx all-contributors-cli add <username> <contribution-types>
+```
