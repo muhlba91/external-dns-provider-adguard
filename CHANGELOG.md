@@ -1,5 +1,14 @@
 # Changelog
 
+## [12.0.1](https://github.com/muhlba91/external-dns-provider-adguard/compare/v12.0.0...v12.0.1) (2026-12-24)
+
+
+### Miscellaneous Chores
+
+* **deps:** update dependency goreleaser to v2.20.7 ([f72c804](https://github.com/muhlba91/external-dns-provider-adguard/commit/f72c804ab39e60119fba537e6eec270bb3cf288c))
+* **deps:** update dependency rumdl to v0.4.4 ([802e672](https://github.com/muhlba91/external-dns-provider-adguard/commit/802e6721d8f8dc2b7de4b14c2d7ed5cfb4b823dd))
+* **deps:** update jdx/mise-action action to v5.7.0 ([23f9131](https://github.com/muhlba91/external-dns-provider-adguard/commit/23f91310c8a7d3e2117d6f6636aec60c0ec9617e))
+
 ## [12.0.0](https://github.com/muhlba91/external-dns-provider-adguard/compare/v11.2.2...v12.0.0) (2026-12-21)
 
 
