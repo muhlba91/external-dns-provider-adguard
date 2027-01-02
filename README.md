@@ -150,7 +150,7 @@ provider:
   webhook:
     image:
       repository: ghcr.io/muhlba91/external-dns-provider-adguard
-      tag: v12.0.0 # x-release-please-version
+      tag: v12.0.1 # x-release-please-version
     service:
       port: 8080
     securityContext:
