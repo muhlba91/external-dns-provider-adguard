@@ -1,5 +1,20 @@
 # Changelog
 
+## [12.0.1](https://github.com/muhlba91/external-dns-provider-adguard/compare/v12.0.0...v12.0.1) (2027-01-02)
+
+
+### Miscellaneous Chores
+
+* **deps:** update dependency goreleaser to v2.20.7 ([f72c804](https://github.com/muhlba91/external-dns-provider-adguard/commit/f72c804ab39e60119fba537e6eec270bb3cf288c))
+* **deps:** update dependency rumdl to v0.4.4 ([802e672](https://github.com/muhlba91/external-dns-provider-adguard/commit/802e6721d8f8dc2b7de4b14c2d7ed5cfb4b823dd))
+* **deps:** update dependency rumdl to v0.4.5 ([46346ed](https://github.com/muhlba91/external-dns-provider-adguard/commit/46346edf22e88b8df37738be10c3856f9dafa8c3))
+* **deps:** update dependency rumdl to v0.5.0 ([301ab10](https://github.com/muhlba91/external-dns-provider-adguard/commit/301ab100563cec45964678b2dd9ddda64bb5a2fa))
+* **deps:** update jdx/mise-action action to v5.7.0 ([23f9131](https://github.com/muhlba91/external-dns-provider-adguard/commit/23f91310c8a7d3e2117d6f6636aec60c0ec9617e))
+* **deps:** update jdx/mise-action action to v5.7.1 ([af87f10](https://github.com/muhlba91/external-dns-provider-adguard/commit/af87f10b46b9ddeab216033cb82ce1700c105d4a))
+* **deps:** update jdx/mise-action action to v5.8.0 ([8d95234](https://github.com/muhlba91/external-dns-provider-adguard/commit/8d95234abb0522062b3d33279808bbdb7b8f93ae))
+* **deps:** update jdx/mise-action action to v5.9.0 ([84a1d75](https://github.com/muhlba91/external-dns-provider-adguard/commit/84a1d75eb4a3dd8ee37458df943a0117762d2e56))
+* **deps:** update jdx/mise-action action to v5.9.1 ([1c3609a](https://github.com/muhlba91/external-dns-provider-adguard/commit/1c3609a25df284bb469f53412d39bd274975b89e))
+
 ## [12.0.0](https://github.com/muhlba91/external-dns-provider-adguard/compare/v11.2.2...v12.0.0) (2026-12-21)
 
 
